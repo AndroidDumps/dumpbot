@@ -320,8 +320,8 @@ async def cancel_dump(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         elif result == JobCancelResult.CANCELLING:
             response_message = (
                 f" *Cancellation requested*\n\n`{eid}`\n\n"
-                f"The worker is still alive and the cooperative cancel flag is set. "
-                f"The job should stop at its next cancellation checkpoint."
+                f"The abort was sent and the job is stopping; its status message "
+                f"will show the result. It is force-killed if it has not stopped within 30s."
             )
             console.print(f"[yellow]Cooperative cancellation pending for job {job_id}[/yellow]")
         elif result == JobCancelResult.TIMED_OUT:

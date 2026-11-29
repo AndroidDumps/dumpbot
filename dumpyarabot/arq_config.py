@@ -99,12 +99,21 @@ class WorkerSettings:
     }
 
 
+# /cancel runs on the bot's update loop: wait this long for a running job to
+# abort before replying "cancelling", then give it this long (in the
+# background) before force-killing it.
+CANCEL_ABORT_WAIT_S = 3.0
+CANCEL_ESCALATE_AFTER_S = 30.0
+
+
 class ARQPool:
     """ARQ Redis connection pool manager."""
 
     def __init__(self):
         self._pool: Optional[ArqRedis] = None
         self._closed = False
+        # Strong references to fire-and-forget tasks (cancel escalation).
+        self._background_tasks: set = set()
 
     async def get_pool(self) -> ArqRedis:
         """Get or create ARQ Redis pool."""
@@ -310,13 +319,20 @@ class ARQPool:
         await pool.delete(self._make_cancel_requested_key(job_id))
 
     async def cancel_job(self, job_id: str, requested_by: Optional[str] = None) -> JobCancelResult:
-        """Cancel an ARQ job without corrupting worker state."""
+        """Cancel an ARQ job without corrupting worker state.
+
+        Runs on the bot's update loop, so it must not block for long. A job
+        that waits in the queue is removed from it directly and its status
+        message is edited. A running job gets an arq abort; if it has not
+        stopped within CANCEL_ABORT_WAIT_S, the reply says the cancel is in
+        progress and a background task escalates to force-kill later.
+        """
         pool = await self.get_pool()
 
         try:
             job = arq.jobs.Job(job_id, pool, _queue_name=WorkerSettings.queue_name)
             status = await job.status()
-            if status == arq.jobs.JobStatus.not_found:
+            if status in (arq.jobs.JobStatus.not_found, arq.jobs.JobStatus.complete):
                 return JobCancelResult.NOT_FOUND
 
             # Record the requester before aborting: a clean abort cancels the
@@ -324,40 +340,83 @@ class ARQPool:
             # edit, so this cannot wait for the escalation path below.
             await self.request_job_cancel(job_id, requested_by)
 
-            # Try soft abort (30s covers PeriodicTimerUpdate's sleep interval)
-            if await job.abort(timeout=30):
-                console.print(f"[green]Cleanly cancelled ARQ job {job_id}[/green]")
-                return JobCancelResult.CANCELLED
+            if status != arq.jobs.JobStatus.in_progress:
+                job_blob = await self._dequeue_if_not_running(job_id)
+                if job_blob is not None:
+                    await self.clear_job_cancel_request(job_id)
+                    await self._notify_dequeued(job_id, job_blob, requested_by)
+                    console.print(f"[green]Removed queued ARQ job {job_id}[/green]")
+                    return JobCancelResult.CANCELLED
+                # A worker picked it up meanwhile: abort it like a running job.
 
-            # Re-check status: job may have completed naturally during the 30s wait
-            if await job.status() == arq.jobs.JobStatus.not_found:
+            try:
+                if await job.abort(timeout=CANCEL_ABORT_WAIT_S):
+                    console.print(f"[green]Cleanly cancelled ARQ job {job_id}[/green]")
+                    return JobCancelResult.CANCELLED
+            except asyncio.TimeoutError:
+                pass
+
+            if await job.status() in (arq.jobs.JobStatus.not_found, arq.jobs.JobStatus.complete):
                 console.print(f"[blue]Job {job_id} completed during abort wait[/blue]")
                 return JobCancelResult.NOT_FOUND
 
-            # Still running — escalate to force-kill
-            console.print(f"[yellow]Soft abort timed out for {job_id}, escalating to force-kill[/yellow]")
-            await self.request_job_cancel(job_id, requested_by)
-            if await self.force_cancel_job(job_id):
-                return JobCancelResult.FORCE_KILLED
-
-            owner = await self.get_running_job_owner(job_id)
-            if owner and owner.get("pid") is not None:
-                try:
-                    os.kill(int(owner["pid"]), 0)
-                    console.print(
-                        f"[yellow]Worker for job {job_id} is still alive after abort timeout; "
-                        f"waiting for cooperative cancellation[/yellow]"
-                    )
-                    return JobCancelResult.CANCELLING
-                except ProcessLookupError:
-                    pass
-                except (TypeError, ValueError):
-                    pass
-
-            return JobCancelResult.TIMED_OUT
+            # Still running (cleanup of a big work dir takes a while). Do not
+            # hold the update loop: escalate in the background.
+            task = asyncio.create_task(self._escalate_cancel(job_id))
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
+            return JobCancelResult.CANCELLING
         except Exception as e:
             console.print(f"[red]Error cancelling job {job_id}: {e}[/red]")
             return JobCancelResult.FAILED
+
+    async def _dequeue_if_not_running(self, job_id: str) -> Optional[bytes]:
+        """Atomically remove a job from the queue unless a worker runs it.
+
+        Returns:
+            The job blob (b"" if it was missing) if the job was removed, or
+            None if it is in progress or not in the queue.
+        """
+        pool = await self.get_pool()
+        removed = await pool.eval(
+            """
+            if redis.call('EXISTS', ARGV[1]) == 1 then
+                return false
+            end
+            if redis.call('ZREM', KEYS[1], ARGV[4]) == 0 then
+                return false
+            end
+            local blob = redis.call('GET', ARGV[2])
+            redis.call('DEL', ARGV[2], ARGV[3])
+            return {blob or ''}
+            """,
+            1,
+            WorkerSettings.queue_name,
+            f"{in_progress_key_prefix}{job_id}",
+            f"{job_key_prefix}{job_id}",
+            f"{retry_key_prefix}{job_id}",
+            job_id,
+        )
+        if not removed:
+            return None
+        blob = removed[0]
+        return blob if isinstance(blob, bytes) else b""
+
+    async def _escalate_cancel(self, job_id: str) -> None:
+        """Force-kill a running job that ignored its abort for CANCEL_ESCALATE_AFTER_S."""
+        try:
+            pool = await self.get_pool()
+            job = arq.jobs.Job(job_id, pool, _queue_name=WorkerSettings.queue_name)
+            deadline = time.monotonic() + CANCEL_ESCALATE_AFTER_S
+            while time.monotonic() < deadline:
+                if await job.status() != arq.jobs.JobStatus.in_progress:
+                    return
+                await asyncio.sleep(1)
+            console.print(f"[yellow]Soft abort timed out for {job_id}, escalating to force-kill[/yellow]")
+            if await self.force_cancel_job(job_id):
+                console.print(f"[yellow]Force-killed job {job_id}[/yellow]")
+        except Exception as e:
+            console.print(f"[red]Cancel escalation for job {job_id} failed: {e}[/red]")
 
     async def force_cancel_job(self, job_id: str) -> bool:
         """Hard-kill a stuck in-progress job.

@@ -1,5 +1,6 @@
 """Unit tests for ARQ worker crash recovery."""
 
+import asyncio
 import json
 import os
 import time
@@ -17,6 +18,7 @@ from arq.constants import (
 
 from dumpyarabot import arq_config
 from dumpyarabot.config import settings
+from dumpyarabot.schemas import JobCancelResult
 
 
 class TestProcStartTime:
@@ -548,3 +550,58 @@ class TestSweepStaleWorkDirs:
         await arq_config._sweep_stale_work_dirs()
 
         assert not old.exists()
+
+
+class TestCancelJob:
+    async def _seed_queued(self, fake_redis, job_id):
+        payload = {
+            "job_id": job_id,
+            "initial_message_id": 10,
+            "initial_chat_id": -1001,
+            "dump_args": {"url": "https://example.com/firmware.zip"},
+        }
+        blob = arq.jobs.serialize_job(
+            function_name="process_firmware_dump",
+            args=(payload,),
+            kwargs={},
+            job_try=1,
+            enqueue_time_ms=int(time.time() * 1000),
+        )
+        await fake_redis.set(f"{job_key_prefix}{job_id}", blob)
+        await fake_redis.zadd(arq_config.WorkerSettings.queue_name, {job_id: int(time.time() * 1000)})
+
+    async def test_queued_job_is_removed_without_waiting_for_a_worker(self, mocker, fake_redis):
+        pool = arq_config.ARQPool()
+        mocker.patch.object(pool, "get_pool", AsyncMock(return_value=fake_redis))
+        notify = AsyncMock()
+        mocker.patch("dumpyarabot.arq_jobs._send_dequeued_notification", notify)
+        abort = mocker.patch("arq.jobs.Job.abort", AsyncMock())
+        await self._seed_queued(fake_redis, "queued1")
+
+        result = await pool.cancel_job("queued1", requested_by="@admin")
+
+        assert result == JobCancelResult.CANCELLED
+        abort.assert_not_awaited()
+        assert await fake_redis.zscore(arq_config.WorkerSettings.queue_name, "queued1") is None
+        assert await fake_redis.exists(f"{job_key_prefix}queued1") == 0
+        assert await fake_redis.exists(f"{settings.REDIS_KEY_PREFIX}cancel_requested:queued1") == 0
+        notify.assert_awaited_once()
+        assert notify.await_args.args[1] == "@admin"
+
+    async def test_running_job_gets_a_short_abort_then_background_escalation(self, mocker, fake_redis):
+        pool = arq_config.ARQPool()
+        mocker.patch.object(pool, "get_pool", AsyncMock(return_value=fake_redis))
+        abort = mocker.patch("arq.jobs.Job.abort", AsyncMock(side_effect=asyncio.TimeoutError))
+        escalate = mocker.patch.object(pool, "_escalate_cancel", AsyncMock())
+        await self._seed_queued(fake_redis, "running1")
+        await fake_redis.set(f"{in_progress_key_prefix}running1", b"1")
+
+        result = await pool.cancel_job("running1", requested_by="@admin")
+        await asyncio.sleep(0)
+
+        assert result == JobCancelResult.CANCELLING
+        assert abort.await_args.kwargs["timeout"] == arq_config.CANCEL_ABORT_WAIT_S
+        # The running job keeps its queue entry; the worker owns it.
+        assert await fake_redis.zscore(arq_config.WorkerSettings.queue_name, "running1") is not None
+        assert await fake_redis.exists(f"{settings.REDIS_KEY_PREFIX}cancel_requested:running1") == 1
+        escalate.assert_awaited_once_with("running1")
