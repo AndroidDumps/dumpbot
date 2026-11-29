@@ -987,13 +987,21 @@ async def _sweep_stale_work_dirs() -> None:
     young it is. A dir whose name does not parse is removed only if it is
     older than job_timeout + 1h.
 
-    Sweeps WORK_DIR_BASE, or the system tempdir when that is unset (where
-    TemporaryDirectory puts the dirs then).
+    Sweeps every WORK_DIR_BASE candidate, or the system tempdir when that is
+    unset (where TemporaryDirectory puts the dirs then).
     """
-    base_str = settings.WORK_DIR_BASE or tempfile.gettempdir()
-    base = Path(base_str)
-    if not base.is_dir():
+    try:
+        bases = settings.work_dir_bases() or [Path(tempfile.gettempdir())]
+    except RuntimeError as exc:
+        console.print(f"[red]Not sweeping work dirs: {exc}[/red]")
         return
+    for base in bases:
+        if base.is_dir():
+            await _sweep_work_dir_base(base)
+
+
+async def _sweep_work_dir_base(base: Path) -> None:
+    """Sweep one work-dir base; see _sweep_stale_work_dirs."""
 
     pool = await arq_pool.get_pool()
     min_age = WorkerSettings.job_timeout + 3600  # 2h + 1h grace

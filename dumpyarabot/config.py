@@ -1,6 +1,8 @@
 """Settings, Telegram callback prefixes and bot command definitions."""
 
-from typing import Optional
+import shutil
+from pathlib import Path
+from typing import List, Optional
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -25,8 +27,12 @@ class Settings(BaseSettings):
 
     # Base directory for per-job scratch space (downloads, extraction, dump
     # staging). Must exist and be a directory. Leave unset to use the
-    # system tempdir.
+    # system tempdir. May list several comma-separated directories: each job
+    # uses the first one with at least WORK_DIR_MIN_FREE_GB free, so scratch
+    # can live on a disk other than the repositories and fall back when that
+    # disk runs low.
     WORK_DIR_BASE: Optional[str] = None
+    WORK_DIR_MIN_FREE_GB: int = 100
 
     # Telegram formatting configuration
     DEFAULT_PARSE_MODE: str = "Markdown"
@@ -64,6 +70,46 @@ class Settings(BaseSettings):
     REPO_PUBLIC_BASE_URL: str = "https://dumps.tadiphone.dev"
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    def work_dir_bases(self) -> List[Path]:
+        """The configured work-dir base candidates, in order (empty if unset).
+
+        Raises RuntimeError if one is not an absolute path to a directory:
+        silently falling back to the system tempdir is exactly the disk-space
+        surprise WORK_DIR_BASE exists to prevent.
+        """
+        bases = []
+        for entry in (self.WORK_DIR_BASE or "").split(","):
+            entry = entry.strip()
+            if not entry:
+                continue
+            base = Path(entry)
+            if not base.is_absolute():
+                raise RuntimeError(f"WORK_DIR_BASE {entry!r} must be an absolute path")
+            if not base.is_dir():
+                raise RuntimeError(f"WORK_DIR_BASE {base} does not exist or is not a directory")
+            bases.append(base)
+        return bases
+
+    def pick_work_dir_base(self) -> Optional[Path]:
+        """The first work-dir base with at least WORK_DIR_MIN_FREE_GB free.
+
+        Returns None when WORK_DIR_BASE is unset (use the system tempdir).
+        Raises RuntimeError when no candidate has enough free space, so the job
+        fails before downloading instead of filling a disk mid-extraction.
+        """
+        bases = self.work_dir_bases()
+        if not bases:
+            return None
+        min_free = self.WORK_DIR_MIN_FREE_GB * 1024**3
+        free = {base: shutil.disk_usage(base).free for base in bases}
+        for base in bases:
+            if free[base] >= min_free:
+                return base
+        summary = ", ".join(f"{base}: {size // 1024**3} GiB" for base, size in free.items())
+        raise RuntimeError(
+            f"No work dir has {self.WORK_DIR_MIN_FREE_GB} GiB free ({summary})"
+        )
 
 
 settings = Settings()

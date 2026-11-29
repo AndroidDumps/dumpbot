@@ -38,4 +38,6 @@ def isolated_work_dir_base(tmp_path_factory, monkeypatch):
 
     base = tmp_path_factory.mktemp("work_dir_base")
     monkeypatch.setattr(settings, "WORK_DIR_BASE", str(base))
+    # Tests must not depend on how much space the machine running them has.
+    monkeypatch.setattr(settings, "WORK_DIR_MIN_FREE_GB", 0)
     return base

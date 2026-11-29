@@ -13,10 +13,14 @@ which keeps the firmware worker out of `systemd-oomd`'s PSI kill path (see
 - `dumpyarabot-bot.service` — runs `python -m dumpyarabot` (the Telegram bot).
 - `dumpyarabot-worker@.service` — templated unit; `run_arq_worker.py worker_%i`
   (the ARQ job worker). `setup.sh` enables instances `@1` and `@2` by default.
-- `dumpyarabot-worker@2.service.d/work-dir.conf` — points worker 2's
-  `WORK_DIR_BASE` at `/dumps/bot`, so the two workers download and extract on
-  different disks instead of sharing `/dumps3`. Install it with
-  `sudo ln -s "$PWD/systemd/dumpyarabot-worker@2.service.d" /etc/systemd/system/`
+- `dumpyarabot-worker@{1,2}.service.d/work-dir.conf` — per-worker
+  `WORK_DIR_BASE` candidates: worker 1 uses `/dumps2/bot`, worker 2
+  `/dumps/bot`, both falling back to `/dumps3/bot` when their disk has less
+  than `WORK_DIR_MIN_FREE_GB` free. The dump disks are independent, and most
+  repositories are written on `/dumps3`, so scratch elsewhere means concurrent
+  dumps don't share a disk and the git import reads one disk while writing
+  another. Install with
+  `for i in 1 2; do sudo ln -sfn "$PWD/systemd/dumpyarabot-worker@$i.service.d" /etc/systemd/system/; done`
   and `sudo systemctl daemon-reload`.
 - `dumpyarabot.target` — convenience grouping; restart this to reload everything.
 

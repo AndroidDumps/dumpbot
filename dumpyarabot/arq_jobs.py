@@ -653,25 +653,12 @@ async def process_firmware_dump(ctx, job_data: Dict[str, Any]) -> Dict[str, Any]
             # transient Redis/bot initialization failures before normal job setup.
             return {"success": False, "error": str(e), "metadata": job_data["metadata"]}
 
-        # Validate custom work-dir base (if configured) before creating the
-        # per-job tempdir. Fail loudly — silent fallback to the system tempdir
-        # (or worse, the worker CWD) is exactly the disk-space surprise
-        # WORK_DIR_BASE exists to prevent.
-        work_dir_base = settings.WORK_DIR_BASE
-        if work_dir_base is not None and work_dir_base != "":
-            base = Path(work_dir_base)
-            if not base.is_absolute():
-                raise RuntimeError(
-                    f"WORK_DIR_BASE {work_dir_base!r} must be an absolute path"
-                )
-            if not base.is_dir():
-                raise RuntimeError(
-                    f"WORK_DIR_BASE {base} does not exist or is not a directory"
-                )
-        else:
-            # Empty string from `WORK_DIR_BASE=` (no value) is treated as
-            # unset — pass None to TemporaryDirectory.
-            work_dir_base = None
+        # Pick the work-dir base (the first configured one with enough free
+        # space) before creating the per-job tempdir. Invalid or full bases
+        # fail the job here, before anything is downloaded. None means the
+        # system tempdir.
+        chosen_base = settings.pick_work_dir_base()
+        work_dir_base = str(chosen_base) if chosen_base is not None else None
 
         # Create temporary work directory (rooted under WORK_DIR_BASE if set,
         # otherwise the system tempdir).
