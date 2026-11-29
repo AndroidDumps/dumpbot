@@ -13,6 +13,7 @@ Redis keeps it and every later edit renders it.
 """
 
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import fakeredis.aioredis
@@ -343,3 +344,29 @@ async def test_dequeued_notice_is_terminal(monkeypatch):
     assert "Firmware Dump Cancelled" in text
     assert "Removed from the queue by @some\\_user" in text
     assert queue.store_latest_status_text.await_args.kwargs["sequence"] == arq_jobs._TERMINAL_STATUS_SEQUENCE
+
+
+async def test_work_dir_is_removed_off_the_event_loop(tmp_path, monkeypatch):
+    """The multi-GB rmtree runs in a thread, even when the job is cancelled."""
+    to_thread_calls = []
+    real_to_thread = asyncio.to_thread
+
+    async def spy_to_thread(func, *args, **kwargs):
+        to_thread_calls.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    monkeypatch.setattr(arq_jobs.asyncio, "to_thread", spy_to_thread)
+
+    with pytest.raises(asyncio.CancelledError):
+        async with arq_jobs._job_work_dir("dump_abc_", str(tmp_path)) as work_dir:
+            (Path(work_dir) / "big.img").write_bytes(b"x")
+            raise asyncio.CancelledError
+
+    assert list(tmp_path.iterdir()) == []
+    assert len(to_thread_calls) == 1
+
+
+def test_in_progress_ttl_leaves_room_for_teardown_but_not_past_owner_record():
+    grace = arq_config.WorkerSettings.in_progress_grace_s
+    # The running_job key uses job_timeout + 300.
+    assert 60 <= grace < 300

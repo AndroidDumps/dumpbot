@@ -67,6 +67,14 @@ class WorkerSettings:
     # Worker configuration
     queue_name = f"{settings.REDIS_KEY_PREFIX}arq_jobs"
     job_timeout = 7200  # 2 hours max per job
+    # arq sets arq:in-progress:<id> once, with a TTL of job_timeout + 10s. A
+    # job that times out still has to cancel its subprocesses, post its final
+    # message and remove its work dir; if that takes longer than 10s, the key
+    # expires while the job is still in the queue and another worker starts
+    # it. run_arq_worker raises the TTL to job_timeout + this grace. Keep it
+    # below the 300s margin of the running_job key, so the owner record
+    # outlives the in-progress key.
+    in_progress_grace_s = 240
     keep_result = 3600  # Keep job results for 1 hour (will be overridden by result_ttl)
     max_jobs = settings.ARQ_MAX_JOBS
 

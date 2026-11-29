@@ -70,6 +70,11 @@ class ARQWorkerManager:
                 on_job_start=on_job_start,
                 after_job_end=after_job_end,
             )
+            # arq's default (job_timeout + 10s) is too short for the teardown
+            # of a timed-out dump; see WorkerSettings.in_progress_grace_s.
+            self.worker.in_progress_timeout_s = (
+                WorkerSettings.job_timeout + WorkerSettings.in_progress_grace_s
+            )
 
             # Set up signal handlers for graceful shutdown
             self._setup_signal_handlers()

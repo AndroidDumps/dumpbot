@@ -5,13 +5,14 @@ while preserving all Telegram messaging features and cross-chat functionality.
 """
 
 import asyncio
+import contextlib
 import re
 import tempfile
 import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, AsyncIterator, Dict, Optional
 from urllib.parse import urlsplit, urlunsplit
 
 from rich.console import Console
@@ -512,6 +513,34 @@ async def _send_dequeued_notification(job_data: Dict[str, Any], requested_by: Op
         )
 
 
+@contextlib.asynccontextmanager
+async def _job_work_dir(prefix: str, base: Optional[str]) -> AsyncIterator[str]:
+    """Create the per-job work directory and remove it off the event loop.
+
+    A work dir holds many GB. A synchronous rmtree on the event loop blocks
+    every other job of this worker, and after a timeout it delays the end of
+    the job past arq's in-progress key TTL, which lets another worker start
+    the same job.
+
+    Args:
+        prefix: Directory name prefix (``dump_<job_id>_``).
+        base: Parent directory, or None for the system tempdir.
+
+    Yields:
+        The path of the directory.
+    """
+    tmp = tempfile.TemporaryDirectory(prefix=prefix, dir=base)
+    try:
+        yield tmp.name
+    finally:
+        try:
+            # TemporaryDirectory.cleanup also fixes read-only entries.
+            await asyncio.to_thread(tmp.cleanup)
+        except Exception as e:
+            # The startup sweep removes what is left.
+            console.print(f"[red]Could not remove work dir {tmp.name}: {e}[/red]")
+
+
 def _validate_repo_root() -> None:
     """Fail before downloading if ``<REPO_ROOT>/dumps`` is missing.
 
@@ -636,10 +665,7 @@ async def process_firmware_dump(ctx, job_data: Dict[str, Any]) -> Dict[str, Any]
 
         # Create temporary work directory (rooted under WORK_DIR_BASE if set,
         # otherwise the system tempdir).
-        with tempfile.TemporaryDirectory(
-            prefix=f"dump_{job_id}_",
-            dir=work_dir_base,
-        ) as temp_dir:
+        async with _job_work_dir(f"dump_{job_id}_", work_dir_base) as temp_dir:
             work_dir = Path(temp_dir)
             console.print(f"[blue]Working directory: {work_dir}[/blue]")
 
