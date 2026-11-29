@@ -370,3 +370,57 @@ def test_in_progress_ttl_leaves_room_for_teardown_but_not_past_owner_record():
     grace = arq_config.WorkerSettings.in_progress_grace_s
     # The running_job key uses job_timeout + 300.
     assert 60 <= grace < 300
+
+
+async def test_run_to_completion_absorbs_a_cancel_of_the_caller():
+    from dumpyarabot.process_utils import run_to_completion
+
+    started = asyncio.Event()
+
+    async def step():
+        started.set()
+        await asyncio.sleep(0.05)
+        return "done"
+
+    task = asyncio.create_task(run_to_completion(step()))
+    await started.wait()
+    task.cancel()
+
+    assert await task == ("done", True)
+
+
+async def test_cancel_after_publish_still_completes_the_job(monkeypatch):
+    """Once the branch is published, neither the cancel flag nor a task
+    cancel may turn the job into "Cancelled" or skip the channel post."""
+    queue = AsyncMock()
+    monkeypatch.setattr(arq_jobs, "message_queue", queue)
+    monkeypatch.setattr(
+        arq_config.arq_pool, "is_job_cancel_requested", AsyncMock(return_value=True)
+    )
+    posted = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_channel_post(*args, **kwargs):
+        posted.set()
+        await release.wait()
+
+    repo_manager = Mock()
+    repo_manager.send_channel_notification = slow_channel_post
+    job_data = _job_for_cancel_path()
+    job_data["metadata"] = {"progress_history": []}
+
+    from dumpyarabot.process_utils import run_to_completion
+
+    task = asyncio.create_task(run_to_completion(arq_jobs._finish_published_dump(
+        job_data, repo_manager, {}, "https://dumps.example.org/x", "dumps/x/y", False
+    )))
+    await posted.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    release.set()
+
+    result, cancelled = await task
+    assert cancelled is True
+    assert result["success"] is True
+    assert job_data["metadata"]["status"] == "completed"
+    assert "Firmware Dump Completed" in queue.send_status_update.await_args.kwargs["text"]

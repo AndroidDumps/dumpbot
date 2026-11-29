@@ -578,3 +578,30 @@ def test_repo_web_url_encodes_branch():
         assert repo_web_url("dumps/oneplus/op1", "a b/c+d") == (
             "https://dumps.tadiphone.dev/dumps/oneplus/op1/tree/?h=a%20b%2Fc%2Bd"
         )
+
+
+async def test_cancel_after_publish_finishes_setup(tmp_path, repo_settings, monkeypatch):
+    """A cancel that lands after update-ref must not leave HEAD unset or the
+    repo unlisted; the slow index rebuild is skipped instead."""
+    root, marker = repo_settings
+    bare = root / "dumps" / "motorola" / "lagos.git"
+    entered = asyncio.Event()
+    original = RepoManager._set_default_branch
+
+    async def slow_set_default_branch(self, bare_repo, branch):
+        entered.set()
+        await asyncio.sleep(0.2)
+        await original(self, bare_repo, branch)
+
+    monkeypatch.setattr(RepoManager, "_set_default_branch", slow_set_default_branch)
+    work_dir = _make_work_dir(tmp_path, "work", "work\n")
+    task = asyncio.create_task(RepoManager(str(work_dir)).create_and_push_repository(_props()))
+    await entered.wait()
+    task.cancel()
+
+    repo_url, repo_path = await task
+
+    assert repo_path == "dumps/motorola/lagos"
+    assert _git(f"--git-dir={bare}", "symbolic-ref", "HEAD") == f"refs/heads/{BRANCH}"
+    assert marker.read_text() == "ran\n"
+    assert not (bare / "objects" / "pack" / "multi-pack-index").exists()

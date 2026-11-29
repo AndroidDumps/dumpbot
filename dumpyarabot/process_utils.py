@@ -6,7 +6,7 @@ import os
 import signal
 import subprocess
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar, Union
 
 from rich.console import Console
 
@@ -17,6 +17,54 @@ _current_job_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
 FIVE_MINUTES = 300.0
 HALF_HOUR = 1800.0
 ONE_HOUR = 3600.0
+
+
+_T = TypeVar("_T")
+
+
+def absorb_current_task_cancel() -> None:
+    """Undo the cancel request of the current task after catching it.
+
+    On Python 3.11+ a task counts its pending cancel requests; one that is
+    caught and not re-raised must be uncancelled, or asyncio.timeout() and
+    TaskGroup misbehave later in the task. Python 3.10 has no counter.
+    """
+    task = asyncio.current_task()
+    uncancel = getattr(task, "uncancel", None)
+    if uncancel is not None:
+        uncancel()
+
+
+async def run_to_completion(aw: Awaitable[_T]) -> Tuple[_T, bool]:
+    """Run ``aw`` to its end even if the calling task is cancelled meanwhile.
+
+    For steps that must not stop half-way, e.g. the work after a dump is
+    published. A cancel of the caller is absorbed, not re-raised; the caller
+    decides what to do with it.
+
+    Args:
+        aw: The coroutine or future to run.
+
+    Returns:
+        ``(result, cancelled)``: the result of ``aw`` and whether a cancel of
+        the caller was absorbed.
+
+    Raises:
+        Whatever ``aw`` raises.
+    """
+    inner = asyncio.ensure_future(aw)
+    cancelled = False
+    while True:
+        try:
+            return await asyncio.shield(inner), cancelled
+        except asyncio.CancelledError:
+            if inner.done():
+                # ``aw`` itself was cancelled (or the cancel raced its end).
+                if inner.cancelled():
+                    raise
+                return inner.result(), True
+            cancelled = True
+            absorb_current_task_cancel()
 
 
 def _subprocess_spawn_kwargs() -> Dict[str, Any]:

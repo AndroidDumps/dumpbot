@@ -35,9 +35,11 @@ from dumpyarabot.process_utils import (
     HALF_HOUR,
     ONE_HOUR,
     ProcessException,
+    absorb_current_task_cancel,
     run_command,
     run_command_with_input,
     run_git_command,
+    run_to_completion,
 )
 
 console = Console()
@@ -385,6 +387,10 @@ class RepoManager:
         branch, the clone indexes are rebuilt and, for a new repository, the
         cgit repo list is refreshed.
 
+        Once the branch is updated, a cancel of the calling task is absorbed:
+        HEAD and the repo list are still set up (the index rebuild is skipped
+        or interrupted) and the function returns normally.
+
         Args:
             device_props: Uses ``repo_subgroup``, ``repo_name``, ``branch`` and
                 ``description``.
@@ -456,10 +462,24 @@ class RepoManager:
             if store is not None:
                 shutil.rmtree(store, ignore_errors=True)
 
-        await self._set_default_branch(bare_repo, branch)
-        await self._rebuild_indexes(bare_repo)
+        # The branch is live from here on. A cancel (user abort, timeout,
+        # worker shutdown) must not leave it half set up, so the short steps
+        # run to completion and the cancel is absorbed.
+        _, cancelled = await run_to_completion(self._set_default_branch(bare_repo, branch))
         if created:
-            await self._refresh_repolist()
+            _, refresh_cancelled = await run_to_completion(self._refresh_repolist())
+            cancelled = cancelled or refresh_cancelled
+        if cancelled:
+            # The index rebuild can take long; git still serves packs the
+            # index does not cover, and the next publish rebuilds it.
+            console.print("[yellow]Cancel after publish: skipping the multi-pack index rebuild[/yellow]")
+        else:
+            try:
+                await self._rebuild_indexes(bare_repo)
+            except asyncio.CancelledError:
+                # run_git_command killed git; the index is written atomically.
+                absorb_current_task_cancel()
+                console.print("[yellow]Cancel after publish: multi-pack index rebuild interrupted[/yellow]")
 
         console.print(f"[green]Successfully published to: {repo_url}[/green]")
         return repo_url, repo_path

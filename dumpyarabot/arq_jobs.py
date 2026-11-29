@@ -26,7 +26,11 @@ from dumpyarabot.message_formatting import (
     format_download_progress,
 )
 from dumpyarabot.message_queue import message_queue
-from dumpyarabot.process_utils import reset_current_job_id, set_current_job_id
+from dumpyarabot.process_utils import (
+    reset_current_job_id,
+    run_to_completion,
+    set_current_job_id,
+)
 from dumpyarabot.property_extractor import PropertyExtractor
 from dumpyarabot.repo_manager import BranchAlreadyExistsError, RepoManager
 from dumpyarabot.schemas import DumpJob
@@ -556,9 +560,14 @@ async def update_progress_with_metadata(
     job_data: Dict[str, Any],
     step: str,
     percentage: float,
-    extra_info: Optional[Dict[str, Any]] = None
+    extra_info: Optional[Dict[str, Any]] = None,
+    check_cancel: bool = True,
 ) -> None:
-    """Helper function for progress updates with metadata tracking."""
+    """Helper function for progress updates with metadata tracking.
+
+    ``check_cancel=False`` skips the cooperative cancel checkpoint, for the
+    steps after the dump is published.
+    """
     metadata = job_data["metadata"]
 
     progress_update = {
@@ -579,7 +588,8 @@ async def update_progress_with_metadata(
         "total_steps": 25
     }
 
-    await _raise_if_job_cancel_requested(job_data["job_id"])
+    if check_cancel:
+        await _raise_if_job_cancel_requested(job_data["job_id"])
     await _send_status_update(job_data, step, progress_data, metadata)
 
 
@@ -781,35 +791,18 @@ async def process_firmware_dump(ctx, job_data: Dict[str, Any]) -> Dict[str, Any]
                         force=job_data["dump_args"].get("force", False),
                     )
 
-                # Step 16: Preparing channel notification (88%)
-                await update_progress_with_metadata(job_data, " Preparing channel notification...", 88.0)
-
-                # Step 17: Sending notification (92%)
-                await update_progress_with_metadata(job_data, " Sending channel notification...", 92.0)
-
-                await repo_manager.send_channel_notification(
-                    device_props,
-                    repo_url,
-                    str(job_data["dump_args"]["url"]),
-                    is_whitelisted,
-                    job_data.get("add_blacklist", False),
-                    settings.TELEGRAM_BOT_TOKEN,
+                # The branch is published (update-ref succeeded inside
+                # create_and_push_repository). A cancel from here on would
+                # mark a published dump as cancelled and skip the channel
+                # post, so stop honoring it and finish the job.
+                result, cancelled = await run_to_completion(
+                    _finish_published_dump(job_data, repo_manager, device_props, repo_url, repo_path, is_whitelisted)
                 )
-
-                # On successful completion
-                repo_info = {"url": repo_url, "path": repo_path}
-                job_data["metadata"]["repository"] = repo_info
-                job_data["metadata"]["status"] = "completed"
-                job_data["metadata"]["end_time"] = datetime.now(timezone.utc).isoformat()
-
-                await update_progress_with_metadata(job_data, "Repository created successfully", 100.0)
-
-                return {
-                    "success": True,
-                    "repository_url": repo_url,
-                    "device_info": device_props,
-                    "metadata": job_data["metadata"]
-                }
+                if cancelled:
+                    console.print(
+                        f"[yellow]Job {job_id}: cancel arrived after publish; finished the job instead[/yellow]"
+                    )
+                return result
 
             except BranchAlreadyExistsError as e:
                 console.print(f"[yellow]Job {job_id}: {e}[/yellow]")
@@ -942,6 +935,49 @@ async def process_firmware_dump(ctx, job_data: Dict[str, Any]) -> Dict[str, Any]
         # which runs AFTER ARQ's finish_job has deleted arq:in-progress. Clearing
         # running_job here would happen BEFORE finish_job, recreating the very
         # teardown race that prompted moving to a hook in the first place.
+
+
+async def _finish_published_dump(
+    job_data: Dict[str, Any],
+    repo_manager: RepoManager,
+    device_props: Dict[str, Any],
+    repo_url: str,
+    repo_path: str,
+    is_whitelisted: bool,
+) -> Dict[str, Any]:
+    """Post the channel notification and mark a published dump completed.
+
+    Runs with no cooperative cancel checkpoints: the dump is already public.
+    """
+    # Step 16: Preparing channel notification (88%)
+    await update_progress_with_metadata(job_data, " Preparing channel notification...", 88.0, check_cancel=False)
+
+    # Step 17: Sending notification (92%)
+    await update_progress_with_metadata(job_data, " Sending channel notification...", 92.0, check_cancel=False)
+
+    await repo_manager.send_channel_notification(
+        device_props,
+        repo_url,
+        str(job_data["dump_args"]["url"]),
+        is_whitelisted,
+        job_data.get("add_blacklist", False),
+        settings.TELEGRAM_BOT_TOKEN,
+    )
+
+    # On successful completion
+    repo_info = {"url": repo_url, "path": repo_path}
+    job_data["metadata"]["repository"] = repo_info
+    job_data["metadata"]["status"] = "completed"
+    job_data["metadata"]["end_time"] = datetime.now(timezone.utc).isoformat()
+
+    await update_progress_with_metadata(job_data, "Repository created successfully", 100.0, check_cancel=False)
+
+    return {
+        "success": True,
+        "repository_url": repo_url,
+        "device_info": device_props,
+        "metadata": job_data["metadata"]
+    }
 
 
 async def _classify_job_cancellation(job_id: str, started_at: float) -> str:
