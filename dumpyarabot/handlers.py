@@ -141,6 +141,20 @@ async def dump(
             initial_chat_id=chat.id
         )
 
+        # The same firmware already waits or runs: do not dump it twice.
+        from dumpyarabot.arq_config import arq_pool
+        existing_job_id = await arq_pool.find_active_job_for_url(str(dump_args.url))
+        if existing_job_id:
+            await message_queue.send_reply(
+                chat_id=chat.id,
+                text=(
+                    f" *Already in progress*\n\nThis URL is already queued or being dumped "
+                    f"as job `{escape_markdown(existing_job_id)}`."
+                ),
+                reply_to_message_id=None if use_privdump else message.message_id,
+                context={"command": "dump", "error": "duplicate", "job_id": existing_job_id}
+            )
+            return
 
         # Create dump job
         job = schemas.DumpJob(

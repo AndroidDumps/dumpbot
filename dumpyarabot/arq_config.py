@@ -752,6 +752,40 @@ class ARQPool:
 
         return list(dict.fromkeys(queued_job_ids + in_progress_job_ids))
 
+    async def find_active_job_for_url(self, url: str) -> Optional[str]:
+        """Return the id of a queued or running dump job for ``url``, if any.
+
+        A cheap guard against dumping the same firmware twice at once. It
+        reads the job blobs of the (few) active jobs, so it needs no extra
+        state to clean up. URLs are compared in pydantic's normalized form.
+
+        Args:
+            url: The firmware URL.
+
+        Returns:
+            The job id, or None (also when the check itself fails: a Redis
+            error must not block a new dump).
+        """
+        from dumpyarabot.schemas import AnyHttpUrl
+
+        try:
+            wanted = str(AnyHttpUrl(str(url)))
+            pool = await self.get_pool()
+            for job_id in await self.get_active_job_ids():
+                blob = await pool.get(f"{job_key_prefix}{job_id}")
+                if not blob:
+                    continue
+                try:
+                    _, args, _, _, _ = arq.jobs.deserialize_job_raw(blob)
+                    job_url = args[0]["dump_args"]["url"]
+                    if str(AnyHttpUrl(str(job_url))) == wanted:
+                        return job_id
+                except Exception:
+                    continue
+        except Exception as e:
+            console.print(f"[yellow]Duplicate-URL check failed: {e}[/yellow]")
+        return None
+
     async def get_recent_job_results(self, limit: int = 10) -> List[Dict[str, Any]]:
         """Get recent completed ARQ job results for this queue."""
         pool = await self.get_pool()

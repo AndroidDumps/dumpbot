@@ -196,9 +196,11 @@ def _review(request_id="abcd1234"):
 @pytest.fixture
 async def review_storage(redis_client, monkeypatch):
     from dumpyarabot import redis_storage, storage
+    from dumpyarabot.arq_config import arq_pool
 
     monkeypatch.setattr(redis_storage.RedisStorage, "_redis_client", redis_client)
     monkeypatch.setattr(storage, "USE_REDIS", True)
+    monkeypatch.setattr(arq_pool, "find_active_job_for_url", AsyncMock(return_value=None))
     return storage.ReviewStorage
 
 
@@ -254,3 +256,46 @@ async def test_failed_enqueue_gives_the_review_back(review_storage, monkeypatch)
     )
 
     assert await review_storage.get_pending_review(None, "abcd1234") is not None
+
+
+async def test_duplicate_url_accept_keeps_the_review_and_queues_nothing(review_storage, monkeypatch):
+    from dumpyarabot import moderated_handlers
+    from dumpyarabot.arq_config import arq_pool
+    from dumpyarabot.config import CALLBACK_SUBMIT_ACCEPTANCE
+
+    await review_storage.store_pending_review(None, _review())
+    monkeypatch.setattr(arq_pool, "find_active_job_for_url", AsyncMock(return_value="feedbeef00000000"))
+    queue = AsyncMock()
+    monkeypatch.setattr(moderated_handlers, "message_queue", queue)
+    query = AsyncMock()
+
+    await moderated_handlers._handle_submit_callback(
+        query, SimpleNamespace(bot_data={}), f"{CALLBACK_SUBMIT_ACCEPTANCE}abcd1234"
+    )
+
+    queue.queue_dump_job_with_metadata.assert_not_awaited()
+    assert "feedbeef00000000" in query.edit_message_text.await_args.args[0]
+    assert await review_storage.get_pending_review(None, "abcd1234") is not None
+
+
+async def test_find_active_job_for_url_matches_queued_and_running_jobs(fake_redis, monkeypatch):
+    import time
+
+    import arq.jobs
+    from arq.constants import in_progress_key_prefix, job_key_prefix
+
+    from dumpyarabot import arq_config, schemas
+
+    pool = arq_config.ARQPool()
+    monkeypatch.setattr(pool, "get_pool", AsyncMock(return_value=fake_redis))
+    now = int(time.time() * 1000)
+    for job_id, url in (("queued", "https://example.com/a.zip"), ("running", "https://EXAMPLE.com/b.zip")):
+        payload = {"job_id": job_id, "dump_args": {"url": schemas.AnyHttpUrl(url)}}
+        blob = arq.jobs.serialize_job("process_firmware_dump", (payload,), {}, 1, now)
+        await fake_redis.set(f"{job_key_prefix}{job_id}", blob)
+    await fake_redis.zadd(arq_config.WorkerSettings.queue_name, {"queued": now})
+    await fake_redis.set(f"{in_progress_key_prefix}running", b"1")
+
+    assert await pool.find_active_job_for_url("https://example.com/a.zip") == "queued"
+    assert await pool.find_active_job_for_url("https://example.com/b.zip") == "running"
+    assert await pool.find_active_job_for_url("https://example.com/c.zip") is None

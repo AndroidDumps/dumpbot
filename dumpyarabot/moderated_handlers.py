@@ -47,6 +47,13 @@ async def _cleanup_request(context: ContextTypes.DEFAULT_TYPE, request_id: str) 
     await ReviewStorage.remove_options_state(context, request_id)
 
 
+async def _find_active_duplicate(url: str) -> Optional[str]:
+    """Return the id of a queued or running dump job for ``url``, if any."""
+    from dumpyarabot.arq_config import arq_pool
+
+    return await arq_pool.find_active_job_for_url(url)
+
+
 async def _restore_pending_review(
     context: ContextTypes.DEFAULT_TYPE, pending_review: schemas.PendingReview
 ) -> None:
@@ -347,6 +354,14 @@ async def _handle_submit_callback(
         await query.edit_message_text(" Request not found, expired or already accepted")
         return
 
+    existing_job_id = await _find_active_duplicate(pending_review.url)
+    if existing_job_id:
+        await _restore_pending_review(context, pending_review)
+        await query.edit_message_text(
+            f" Request {request_id}: this URL is already queued or being dumped as job {existing_job_id}"
+        )
+        return
+
     options_state = await ReviewStorage.get_options_state(context, request_id)
     queued = False
 
@@ -509,6 +524,19 @@ async def accept_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             chat_id=chat.id,
             text=f" Request {request_id} not found, expired or already accepted",
             context={"command": "accept", "error": "request_not_found", "request_id": request_id}
+        )
+        return
+
+    existing_job_id = await _find_active_duplicate(pending_review.url)
+    if existing_job_id:
+        await _restore_pending_review(context, pending_review)
+        await message_queue.send_error(
+            chat_id=chat.id,
+            text=(
+                f" Request {request_id}: this URL is already queued or being dumped "
+                f"as job `{escape_markdown(existing_job_id)}`"
+            ),
+            context={"command": "accept", "error": "duplicate", "request_id": request_id}
         )
         return
     queued = False
