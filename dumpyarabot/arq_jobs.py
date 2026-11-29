@@ -31,10 +31,18 @@ from dumpyarabot.schemas import DumpJob
 
 console = Console()
 
-# Ordering key for a cancelled status text. Progress sequences are percentages
-# (0-100), so a value above that range makes STORE_LATEST_STATUS_TEXT reject any
-# progress text that is still in flight when the user cancels.
-_CANCELLED_STATUS_SEQUENCE: float = 101.0
+# Ordering keys for the stored status text (STORE_LATEST_STATUS_TEXT keeps the
+# text with the highest sequence). Progress texts use their percentage, clamped
+# to 0-100. A terminal text (completed, failed, cancelled) uses a
+# value above that range, thus no progress text that is still in flight (the
+# aria2 callback, PeriodicTimerUpdate, edits already queued for the consumer)
+# can replace it. Two terminal texts tie on the sequence, and the later
+# timestamp wins.
+_MAX_PROGRESS_SEQUENCE: float = 100.0
+_TERMINAL_STATUS_SEQUENCE: float = 101.0
+
+# Progress "current_step" values that mark a terminal status.
+_TERMINAL_STEPS = frozenset({"Cancelled", "Failed"})
 
 # Patterns to sanitize from tracebacks to prevent credential exposure
 _SENSITIVE_PATTERNS = [
@@ -157,14 +165,22 @@ class PeriodicTimerUpdate:
 
 
 def _status_update_sequence(progress: Optional[Dict[str, Any]]) -> float:
-    """Return the monotonic ordering key for the latest rendered job status."""
+    """Return the monotonic ordering key for the latest rendered job status.
+
+    A terminal status (a step in _TERMINAL_STEPS, or the 100% success step)
+    gets _TERMINAL_STATUS_SEQUENCE. Any other status gets its percentage,
+    clamped to the 0-100 progress range.
+    """
     if progress:
-        if progress.get("current_step") == "Cancelled":
-            return _CANCELLED_STATUS_SEQUENCE
+        if progress.get("current_step") in _TERMINAL_STEPS:
+            return _TERMINAL_STATUS_SEQUENCE
         try:
-            return float(progress.get("percentage", 0.0))
+            percentage = float(progress.get("percentage", 0.0))
         except (TypeError, ValueError):
-            pass
+            return 0.0
+        if percentage >= _MAX_PROGRESS_SEQUENCE:
+            return _TERMINAL_STATUS_SEQUENCE
+        return max(0.0, percentage)
     return 0.0
 
 
@@ -404,8 +420,8 @@ async def _send_cancelled_notification(job_data: Dict[str, Any]) -> None:
     callback, PeriodicTimerUpdate, edits already queued for the consumer).
     Those would put the old text back, because the consumer re-reads the
     stored status text of the job before every edit (_process_message).
-    _status_update_sequence gives a cancelled update a sequence above the
-    0-100 progress range, thus STORE_LATEST_STATUS_TEXT discards any later
+    _status_update_sequence gives a cancelled update the terminal sequence,
+    above the 0-100 progress range, thus STORE_LATEST_STATUS_TEXT discards any later
     progress text and every queued edit renders this message instead.
 
     No failure log file here: the user asked for the stop, there is nothing

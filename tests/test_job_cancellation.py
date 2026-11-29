@@ -49,7 +49,7 @@ async def redis_client():
 
 def test_cancelled_status_outranks_every_progress_percentage():
     assert arq_jobs._status_update_sequence(CANCELLED) > 100.0
-    assert arq_jobs._status_update_sequence({"percentage": 100.0}) == 100.0
+    assert arq_jobs._status_update_sequence({"percentage": 99.0}) == 99.0
 
 
 async def test_in_flight_progress_cannot_replace_cancelled_text(redis_client):
@@ -183,3 +183,47 @@ async def test_cancellation_notice_survives_a_requester_lookup_failure(monkeypat
     text = queue.send_status_update.await_args.kwargs["text"]
     assert "Firmware Dump Cancelled" in text
     assert "as requested by" not in text
+
+
+def test_every_terminal_status_outranks_every_progress_percentage():
+    """Failed and the 100% success step must beat any in-flight progress
+    text, including an aria2 download percentage above the last recorded
+    progress_history step."""
+    terminal = arq_jobs._TERMINAL_STATUS_SEQUENCE
+    assert arq_jobs._status_update_sequence({"current_step": "Failed", "percentage": 15.0}) == terminal
+    assert arq_jobs._status_update_sequence({"current_step": "Done", "percentage": 100.0}) == terminal
+    # Progress is clamped below the terminal range.
+    assert arq_jobs._status_update_sequence({"percentage": 140.0}) == terminal
+    assert arq_jobs._status_update_sequence({"percentage": 49.5}) == 49.5
+
+
+async def test_failure_text_replaces_a_higher_download_progress(redis_client, monkeypatch):
+    """The last progress_history step was 15% (download start), but the aria2
+    callback stored "40%" texts since. The failure text must still win."""
+    queue = MessageQueue()
+    queue._redis = redis_client
+    queue.send_status_update = AsyncMock()
+    queue.send_document = AsyncMock()
+    monkeypatch.setattr(arq_jobs, "message_queue", queue)
+
+    await queue.store_latest_status_text("job1", "Downloading 40%", sequence=29.0)
+
+    job_data = {
+        "job_id": "job1",
+        "worker_id": "arq@job1",
+        "initial_message_id": 777,
+        "initial_chat_id": -100500,
+        "dump_args": {"url": "https://example.com/fw.zip", "use_privdump": False},
+        "metadata": {
+            "start_time": "2026-01-01T00:00:00+00:00",
+            "progress_history": [{"message": " Downloading firmware...", "percentage": 15.0}],
+            "error_context": {"message": "boom", "current_step": " Downloading firmware..."},
+        },
+    }
+    await arq_jobs._send_failure_notification(job_data, "boom", send_log=False)
+
+    assert "Firmware Dump Failed" in await queue.get_latest_status_text("job1")
+
+    # A progress text still in flight cannot bring the download back.
+    await queue.store_latest_status_text("job1", "Downloading 45%", sequence=30.75)
+    assert "Firmware Dump Failed" in await queue.get_latest_status_text("job1")
