@@ -66,9 +66,11 @@ daemon-reload` first.
 
 The worker carries `TimeoutStopSec=7260` (2h + 1min). On SIGTERM the worker
 propagates a `CancelledError` into the running job, which lets `process_utils`
-clean up its subprocess tree (`_kill_process_tree` SIGKILLs the session) and
-report a graceful failure to Telegram instead of being SIGKILLed at an
-arbitrary point. The 7260s ceiling matches arq's `job_timeout = 7200s` plus a
+clean up its subprocess tree (`_kill_process_tree` SIGKILLs the session)
+instead of being SIGKILLed at an arbitrary point. arq puts the job back in the
+queue; the job posts no terminal state, and the retry resets the status text
+and takes over the same Telegram message (on the last try it reports a
+failure instead). The 7260s ceiling matches arq's `job_timeout = 7200s` plus a
 minute of grace, so even a job that stalls during cancellation shutdown gets
 a fair window. The bot/redis use 30s.
 

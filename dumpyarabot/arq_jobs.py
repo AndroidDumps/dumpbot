@@ -556,6 +556,15 @@ async def process_firmware_dump(ctx, job_data: Dict[str, Any]) -> Dict[str, Any]
         # cancel-request clear is also done there.
         job_token = set_current_job_id(job_id)
 
+        # A retry (e.g. after a worker restart) starts again at 0%. Drop the
+        # stored text of the earlier try, or its higher sequence would reject
+        # every progress text of this one.
+        if (ctx.get("job_try") or 1) > 1:
+            try:
+                await message_queue.clear_latest_status_text(job_id)
+            except Exception as e:
+                console.print(f"[yellow]Could not reset status text for retried job {job_id}: {e}[/yellow]")
+
         # Verify Telegram context before doing any heavy work.
         # If the bot can no longer reach the initial message (blocked, deleted, etc.)
         # there is no point running a 2-hour job that nobody can monitor.

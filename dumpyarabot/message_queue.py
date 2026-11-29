@@ -375,6 +375,19 @@ class MessageQueue:
                 return parts[3]
         return value
 
+    async def clear_latest_status_text(self, job_id: str) -> None:
+        """Forget the stored status text of a job.
+
+        A retry starts again at 0%. Without this, the text of the interrupted
+        try (or a terminal text of it) keeps a sequence that no progress text
+        of the retry can beat.
+
+        Args:
+            job_id: The job to forget the text for.
+        """
+        redis_client = await self._get_redis()
+        await redis_client.delete(self._make_status_text_key(job_id))
+
     async def store_status_message_ref(
         self,
         job_id: str,

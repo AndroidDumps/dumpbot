@@ -23,9 +23,11 @@ RestartSec=10
 ExecReload=/bin/kill -USR1 $MAINPID
 SuccessExitStatus=75
 RestartForceExitStatus=75
-# Worker's job_timeout is 7200s (2h). Give it that plus a minute of grace
-# so systemd lets an in-flight dump drain on SIGTERM instead of SIGKILLing
-# mid-extraction.
+# SIGTERM (`systemctl stop`/`restart`) does NOT drain: it cancels the
+# running dumps, which arq puts back in the queue for a retry. Only
+# `systemctl reload` (SIGUSR1, above) drains. This timeout is the upper
+# bound systemd waits for that cancellation and cleanup before SIGKILL;
+# it is sized to the worker's job_timeout (7200s) plus a minute.
 TimeoutStopSec=7260
 # If a child (aria2c, 7zz) is killed by the kernel OOM killer, don't
 # mark the worker as failed — let it report the child error cleanly.

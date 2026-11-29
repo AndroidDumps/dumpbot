@@ -304,3 +304,30 @@ async def test_worker_shutdown_on_last_try_renders_failure(monkeypatch):
         )
 
     assert "Firmware Dump Failed" in queue.send_status_update.await_args.kwargs["text"]
+
+
+async def test_retry_resets_the_stored_status_text(redis_client, monkeypatch):
+    """The interrupted try left a high-sequence text. The retry must start
+    from a clean slate, or its progress text is rejected."""
+    queue = MessageQueue()
+    queue._redis = redis_client
+    await queue.store_latest_status_text(
+        "0bf549f22360d904", "old Cancelled text", sequence=arq_jobs._TERMINAL_STATUS_SEQUENCE
+    )
+    queue.verify_telegram_context = AsyncMock()
+    queue.send_status_update = AsyncMock()
+    monkeypatch.setattr(arq_jobs, "message_queue", queue)
+    monkeypatch.setattr(
+        arq_config.arq_pool, "is_job_cancel_requested", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(arq_jobs, "_validate_repo_root", Mock(side_effect=RuntimeError("stop here")))
+    monkeypatch.setattr(arq_jobs, "_send_failure_notification", AsyncMock())
+    for name in ("FirmwareDownloader", "FirmwareExtractor", "PropertyExtractor", "RepoManager"):
+        monkeypatch.setattr(arq_jobs, name, Mock())
+
+    job_data = _job_for_cancel_path()
+    await arq_jobs.process_firmware_dump({"job_id": job_data["job_id"], "job_try": 2}, job_data)
+
+    latest = await queue.get_latest_status_text(job_data["job_id"])
+    assert latest is not None and "old Cancelled text" not in latest
+    assert "Firmware Dump in Progress" in latest
