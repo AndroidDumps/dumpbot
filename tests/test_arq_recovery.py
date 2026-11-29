@@ -1,6 +1,7 @@
 """Unit tests for ARQ worker crash recovery."""
 
 import json
+import os
 import time
 from unittest.mock import AsyncMock, mock_open, patch
 
@@ -505,3 +506,45 @@ class TestClearQueuedJobs:
         notify.assert_awaited_once()
         assert notify.await_args.args[0]["job_id"] == "waiting"
         assert notify.await_args.args[1] == "@admin"
+
+
+class TestSweepStaleWorkDirs:
+    def test_parses_job_id_when_tempfile_suffix_has_underscores(self):
+        assert arq_config._parse_work_dir_job_id("dump_0bf549f22360d904_a_b_c") == "0bf549f22360d904"
+        assert arq_config._parse_work_dir_job_id("dump_0bf549f22360d904_x1y2") == "0bf549f22360d904"
+        assert arq_config._parse_work_dir_job_id("dump_notes") is None
+        assert arq_config._parse_work_dir_job_id("dump__abc") is None
+
+    async def test_removes_young_orphans_and_keeps_live_jobs(self, mocker, fake_redis, isolated_work_dir_base):
+        pool = arq_config.arq_pool
+        mocker.patch.object(pool, "get_pool", AsyncMock(return_value=fake_redis))
+        base = isolated_work_dir_base
+
+        orphan = base / "dump_aaaa_x_y"          # suffix with "_", no keys
+        running = base / "dump_bbbb_zz"          # owned by a live worker
+        in_progress = base / "dump_cccc_zz"      # in arq's pre-hook window
+        unparsed = base / "dump_notes"           # young, unknown format
+        for d in (orphan, running, in_progress, unparsed):
+            d.mkdir()
+            (d / "f").write_bytes(b"x")
+        await fake_redis.set(f"{settings.REDIS_KEY_PREFIX}running_job:bbbb", b"{}")
+        await fake_redis.set(f"{in_progress_key_prefix}cccc", b"1")
+
+        await arq_config._sweep_stale_work_dirs()
+
+        assert not orphan.exists()
+        assert running.exists()
+        assert in_progress.exists()
+        assert unparsed.exists()
+
+    async def test_old_unparsed_dir_falls_back_to_age_rule(self, mocker, fake_redis, isolated_work_dir_base):
+        pool = arq_config.arq_pool
+        mocker.patch.object(pool, "get_pool", AsyncMock(return_value=fake_redis))
+        old = isolated_work_dir_base / "dump_notes"
+        old.mkdir()
+        stamp = time.time() - arq_config.WorkerSettings.job_timeout - 7200
+        os.utime(old, (stamp, stamp))
+
+        await arq_config._sweep_stale_work_dirs()
+
+        assert not old.exists()

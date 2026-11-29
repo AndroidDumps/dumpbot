@@ -4,11 +4,14 @@ This module provides ARQ configuration and connection pool management
 that integrates with the existing Redis configuration.
 """
 
+import asyncio
 import json
 import os
+import re
 import shutil
 import signal as _signal
 import subprocess
+import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -868,17 +871,42 @@ async def after_job_end(ctx: Dict[str, Any]) -> None:
     await arq_pool.clear_job_cancel_request(job_id)
 
 
-async def _sweep_stale_work_dirs() -> None:
-    """Remove `dump_<job>_<rand>/` dirs left behind by SIGKILL'd workers.
+# `dump_<job_id>_<suffix>`: the job id is hex (secrets.token_hex), the suffix
+# is tempfile's random name, which can itself contain "_".
+_WORK_DIR_NAME_RE = re.compile(r"^dump_([0-9a-f]+)_(.+)$")
 
-    Multi-worker safe: skips any dir whose job still has a running_job:<id>
-    Redis key (i.e. owned by *some* live worker), and skips anything younger
-    than job_timeout + 1h (covers the enqueue→pick→register race where a
-    brand-new dir has no Redis key for a few seconds).
+
+def _parse_work_dir_job_id(name: str) -> Optional[str]:
+    """Return the job id of a ``dump_<job_id>_<suffix>`` work dir name, or None."""
+    match = _WORK_DIR_NAME_RE.match(name)
+    return match.group(1) if match else None
+
+
+def _remove_work_dir(entry: Path) -> int:
+    """Remove one work dir and return its size in bytes (runs in a thread)."""
+    try:
+        size = sum(p.stat().st_size for p in entry.rglob("*") if p.is_file())
+    except Exception:
+        size = 0
+    shutil.rmtree(entry)
+    return size
+
+
+async def _sweep_stale_work_dirs() -> None:
+    """Remove `dump_<job>_<rand>/` dirs left behind by killed workers.
+
+    Multi-worker safe: a dir is removed only if its job has neither a
+    running_job:<id> key nor an arq:in-progress:<id> key. Both keys exist
+    before the job creates its dir (arq sets in-progress before it starts the
+    job, on_job_start sets running_job) and are only deleted after the job
+    removed the dir, so a dir with neither key belongs to no live job, however
+    young it is. A dir whose name does not parse is removed only if it is
+    older than job_timeout + 1h.
+
+    Sweeps WORK_DIR_BASE, or the system tempdir when that is unset (where
+    TemporaryDirectory puts the dirs then).
     """
-    base_str = settings.WORK_DIR_BASE
-    if not base_str:
-        return
+    base_str = settings.WORK_DIR_BASE or tempfile.gettempdir()
     base = Path(base_str)
     if not base.is_dir():
         return
@@ -890,38 +918,29 @@ async def _sweep_stale_work_dirs() -> None:
     freed_bytes = 0
 
     for entry in base.iterdir():
-        if not entry.is_dir() or not entry.name.startswith("dump_"):
+        if not entry.name.startswith("dump_") or not entry.is_dir():
             continue
 
-        # Parse `dump_<job_id>_<rand>` → job_id. job_id is hex (no '_').
-        try:
-            job_part = entry.name[len("dump_"):]
-            job_id = job_part.rsplit("_", 1)[0]
-        except Exception:
-            continue
-        if not job_id:
-            continue
-
-        running_key = f"{settings.REDIS_KEY_PREFIX}running_job:{job_id}"
-        if await pool.exists(running_key):
-            continue
-
-        try:
-            age = now - entry.stat().st_mtime
-        except FileNotFoundError:
-            continue
-        if age < min_age:
-            continue
+        job_id = _parse_work_dir_job_id(entry.name)
+        if job_id:
+            running_key = f"{settings.REDIS_KEY_PREFIX}running_job:{job_id}"
+            if await pool.exists(running_key, f"{in_progress_key_prefix}{job_id}"):
+                continue
+        else:
+            try:
+                age = now - entry.stat().st_mtime
+            except FileNotFoundError:
+                continue
+            if age < min_age:
+                continue
 
         try:
-            size = sum(p.stat().st_size for p in entry.rglob("*") if p.is_file())
-        except Exception:
-            size = 0
-        try:
-            shutil.rmtree(entry)
+            size = await asyncio.to_thread(_remove_work_dir, entry)
             removed += 1
             freed_bytes += size
             console.print(f"[yellow]Swept stale work dir: {entry} ({size // (1024**3)}G)[/yellow]")
+        except FileNotFoundError:
+            continue
         except Exception as exc:
             console.print(f"[red]Failed to remove {entry}: {exc}[/red]")
 

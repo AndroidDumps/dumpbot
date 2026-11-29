@@ -25,3 +25,17 @@ async def fake_redis():
     finally:
         await client.flushall()
         await client.aclose()
+
+
+@pytest.fixture(autouse=True)
+def isolated_work_dir_base(tmp_path_factory, monkeypatch):
+    """Point WORK_DIR_BASE at a per-test directory.
+
+    The startup work-dir sweep falls back to the system tempdir when
+    WORK_DIR_BASE is unset; a test must never sweep the real one.
+    """
+    from dumpyarabot.config import settings
+
+    base = tmp_path_factory.mktemp("work_dir_base")
+    monkeypatch.setattr(settings, "WORK_DIR_BASE", str(base))
+    return base
