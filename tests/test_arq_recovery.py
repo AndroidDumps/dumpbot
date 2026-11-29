@@ -461,3 +461,47 @@ class TestOnStartup:
         assert await fake_redis.exists(f"{job_key_prefix}foreign-job") == 1
         assert await fake_redis.exists(f"{result_key_prefix}foreign-job") == 0
         sent.assert_not_awaited()
+
+
+class TestClearQueuedJobs:
+    async def test_keeps_in_progress_jobs_and_notifies_removed_ones(self, mocker, fake_redis):
+        pool = arq_config.ARQPool()
+        mocker.patch.object(pool, "get_pool", AsyncMock(return_value=fake_redis))
+        notify = AsyncMock()
+        mocker.patch("dumpyarabot.arq_jobs._send_dequeued_notification", notify)
+        queue_name = arq_config.WorkerSettings.queue_name
+        now = int(time.time() * 1000)
+
+        for job_id in ("running", "waiting"):
+            payload = {
+                "job_id": job_id,
+                "initial_message_id": 10,
+                "initial_chat_id": -1001,
+                "dump_args": {"url": "https://example.com/firmware.zip"},
+            }
+            blob = arq.jobs.serialize_job(
+                function_name="process_firmware_dump",
+                args=(payload,),
+                kwargs={},
+                job_try=1,
+                enqueue_time_ms=now,
+            )
+            await fake_redis.set(f"{job_key_prefix}{job_id}", blob)
+            await fake_redis.set(f"{retry_key_prefix}{job_id}", b"1")
+            await fake_redis.zadd(queue_name, {job_id: now})
+        await fake_redis.set(f"{in_progress_key_prefix}running", b"1")
+
+        removed = await pool.clear_queued_jobs(requested_by="@admin")
+
+        assert removed == ["waiting"]
+        # The running job keeps everything arq needs to finish it.
+        assert await fake_redis.zscore(queue_name, "running") is not None
+        assert await fake_redis.exists(f"{job_key_prefix}running") == 1
+        assert await fake_redis.exists(f"{retry_key_prefix}running") == 1
+        # The waiting job is gone.
+        assert await fake_redis.zscore(queue_name, "waiting") is None
+        assert await fake_redis.exists(f"{job_key_prefix}waiting") == 0
+        assert await fake_redis.exists(f"{retry_key_prefix}waiting") == 0
+        notify.assert_awaited_once()
+        assert notify.await_args.args[0]["job_id"] == "waiting"
+        assert notify.await_args.args[1] == "@admin"

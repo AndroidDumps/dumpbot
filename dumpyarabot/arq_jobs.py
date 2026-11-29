@@ -480,6 +480,38 @@ async def _send_cancelled_notification(job_data: Dict[str, Any]) -> None:
         console.print(f"[red]Failed to send cancellation notice: {e}[/red]")
 
 
+async def _send_dequeued_notification(job_data: Dict[str, Any], requested_by: Optional[str] = None) -> None:
+    """Turn the status message of a job that never started into a terminal state.
+
+    Used when /cancel or /clearqueue takes a job out of the queue before a
+    worker picked it, thus no worker will ever edit its "Queued" message.
+
+    Args:
+        job_data: The job, as enqueued.
+        requested_by: Who removed it, if known.
+    """
+    from dumpyarabot.utils import escape_markdown
+
+    try:
+        by_whom = f" by {escape_markdown(requested_by)}" if requested_by else ""
+        cancel_progress = {
+            "current_step": "Cancelled",
+            "total_steps": 25,
+            "current_step_number": 0,
+            "percentage": 0.0,
+        }
+        await _send_status_update(
+            job_data,
+            f" Removed from the queue{by_whom} before it started",
+            cancel_progress,
+            job_data.get("metadata") or {},
+        )
+    except Exception as e:
+        console.print(
+            f"[red]Failed to send dequeue notice for job {job_data.get('job_id', 'unknown')}: {e}[/red]"
+        )
+
+
 def _validate_repo_root() -> None:
     """Fail before downloading if ``<REPO_ROOT>/dumps`` is missing.
 

@@ -331,3 +331,15 @@ async def test_retry_resets_the_stored_status_text(redis_client, monkeypatch):
     latest = await queue.get_latest_status_text(job_data["job_id"])
     assert latest is not None and "old Cancelled text" not in latest
     assert "Firmware Dump in Progress" in latest
+
+
+async def test_dequeued_notice_is_terminal(monkeypatch):
+    queue = AsyncMock()
+    monkeypatch.setattr(arq_jobs, "message_queue", queue)
+
+    await arq_jobs._send_dequeued_notification(_job_for_cancel_path(), "@some_user")
+
+    text = queue.send_status_update.await_args.kwargs["text"]
+    assert "Firmware Dump Cancelled" in text
+    assert "Removed from the queue by @some\\_user" in text
+    assert queue.store_latest_status_text.await_args.kwargs["sequence"] == arq_jobs._TERMINAL_STATUS_SEQUENCE

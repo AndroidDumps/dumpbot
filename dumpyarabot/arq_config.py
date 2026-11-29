@@ -588,34 +588,65 @@ class ARQPool:
 
         os.killpg(os.getpgid(pid), _signal.SIGTERM)
 
-    async def clear_queued_jobs(self) -> list:
-        """Atomically remove queued jobs and clean their backing Redis keys."""
+    async def clear_queued_jobs(self, requested_by: Optional[str] = None) -> list:
+        """Atomically remove the jobs that wait in the queue.
+
+        A job that a worker already runs also stays in the queue ZSET until it
+        finishes; it has an ``arq:in-progress:<id>`` key. Leave such jobs, and
+        their job/retry keys, alone. The status message of each removed job is
+        edited to say so (best-effort).
+
+        Args:
+            requested_by: Who cleared the queue, for the status messages.
+
+        Returns:
+            The ids of the removed jobs.
+        """
         pool = await self.get_pool()
-        raw_job_ids = await pool.eval(
+        raw_pairs = await pool.eval(
             """
             local job_ids = redis.call('ZRANGE', KEYS[1], 0, -1)
-            if #job_ids > 0 then
-                redis.call('DEL', KEYS[1])
+            local removed = {}
+            for _, job_id in ipairs(job_ids) do
+                if redis.call('EXISTS', ARGV[1] .. job_id) == 0 then
+                    local blob = redis.call('GET', ARGV[2] .. job_id)
+                    redis.call('ZREM', KEYS[1], job_id)
+                    redis.call('DEL', ARGV[2] .. job_id, ARGV[3] .. job_id)
+                    table.insert(removed, job_id)
+                    table.insert(removed, blob or '')
+                end
             end
-            return job_ids
+            return removed
             """,
             1,
             WorkerSettings.queue_name,
+            in_progress_key_prefix,
+            job_key_prefix,
+            retry_key_prefix,
         )
-        job_ids = [
-            jid.decode() if isinstance(jid, bytes) else jid
-            for jid in raw_job_ids
-        ]
+        job_ids: List[str] = []
+        for i in range(0, len(raw_pairs), 2):
+            raw_id = raw_pairs[i]
+            job_id = raw_id.decode() if isinstance(raw_id, bytes) else raw_id
+            job_ids.append(job_id)
+            await self._notify_dequeued(job_id, raw_pairs[i + 1], requested_by)
         if job_ids:
-            cleanup_keys: List[Any] = []
-            for job_id in job_ids:
-                cleanup_keys.extend([
-                    self._make_job_key(job_key_prefix, job_id),
-                    self._make_job_key(retry_key_prefix, job_id),
-                ])
-            await pool.delete(*cleanup_keys)
             console.print(f"[yellow]Cleared {len(job_ids)} queued job(s)[/yellow]")
         return job_ids
+
+    async def _notify_dequeued(self, job_id: str, job_blob: Any, requested_by: Optional[str]) -> None:
+        """Edit the status message of a job removed before it started (best-effort)."""
+        from dumpyarabot.arq_jobs import _send_dequeued_notification
+
+        try:
+            # The arq pool does not decode responses; the blob is pickled bytes.
+            if not isinstance(job_blob, bytes) or not job_blob:
+                return
+            _, args, _, _, _ = arq.jobs.deserialize_job_raw(job_blob)
+            if args and isinstance(args[0], dict) and args[0].get("dump_args"):
+                await _send_dequeued_notification(args[0], requested_by)
+        except Exception as exc:
+            console.print(f"[yellow]Could not update status message of removed job {job_id}: {exc}[/yellow]")
 
     async def get_queue_stats(self) -> dict:
         """Get ARQ queue statistics."""

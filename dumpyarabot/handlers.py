@@ -571,7 +571,8 @@ async def clear_queue(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     try:
         from dumpyarabot.arq_config import arq_pool
-        removed_ids = await arq_pool.clear_queued_jobs()
+        requested_by = f"@{user.username}" if user.username else user.full_name
+        removed_ids = await arq_pool.clear_queued_jobs(requested_by=requested_by)
         if removed_ids:
             display_limit = 20
             shown_ids = removed_ids[:display_limit]
