@@ -61,6 +61,29 @@ class ReviewStorage:
             reviews[review.request_id] = review.model_dump()
 
     @staticmethod
+    async def claim_pending_review(
+        context: ContextTypes.DEFAULT_TYPE, request_id: str
+    ) -> Optional[PendingReview]:
+        """Atomically fetch and remove a pending review.
+
+        Returns None if it does not exist or another accept claimed it first.
+        """
+        if USE_REDIS:
+            try:
+                return await RedisReviewStorage.claim_pending_review(context, request_id)
+            except ValueError:
+                return None
+        else:
+            # bot_data lives in this process; no await between get and pop.
+            reviews = await ReviewStorage.get_pending_reviews(context)
+            review_data = reviews.pop(request_id, None)
+            if review_data is None:
+                return None
+            if isinstance(review_data, dict):
+                return PendingReview(**review_data)
+            return review_data
+
+    @staticmethod
     async def remove_pending_review(
         context: ContextTypes.DEFAULT_TYPE, request_id: str
     ) -> bool:

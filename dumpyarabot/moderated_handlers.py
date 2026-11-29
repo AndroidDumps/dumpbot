@@ -47,6 +47,16 @@ async def _cleanup_request(context: ContextTypes.DEFAULT_TYPE, request_id: str) 
     await ReviewStorage.remove_options_state(context, request_id)
 
 
+async def _restore_pending_review(
+    context: ContextTypes.DEFAULT_TYPE, pending_review: schemas.PendingReview
+) -> None:
+    """Put back a claimed review whose job could not be queued (best-effort)."""
+    try:
+        await ReviewStorage.store_pending_review(context, pending_review)
+    except Exception as e:
+        console.print(f"[red]Could not restore pending review {pending_review.request_id}: {e}[/red]")
+
+
 async def _create_status_message(
     context: ContextTypes.DEFAULT_TYPE,
     pending_review: schemas.PendingReview,
@@ -330,12 +340,15 @@ async def _handle_submit_callback(
     request_id = callback_data[len(CALLBACK_SUBMIT_ACCEPTANCE) :]
     console.print(f"[magenta]=== SUBMIT CALLBACK STARTED for request {request_id} ===[/magenta]")
 
-    pending_review = await ReviewStorage.get_pending_review(context, request_id)
+    # Claim the review before queueing, so a second accept (double click, or
+    # a retry after the Telegram cleanup below failed) cannot queue it again.
+    pending_review = await ReviewStorage.claim_pending_review(context, request_id)
     if not pending_review:
-        await query.edit_message_text(" Request not found or expired")
+        await query.edit_message_text(" Request not found, expired or already accepted")
         return
 
     options_state = await ReviewStorage.get_options_state(context, request_id)
+    queued = False
 
     try:
         # Create DumpArguments with the selected options
@@ -380,6 +393,7 @@ async def _handle_submit_callback(
 
         console.print(f"[blue]Queueing dump job {job.job_id} with metadata...[/blue]")
         job_id = await message_queue.queue_dump_job_with_metadata(enhanced_job_data)
+        queued = True
         console.print(f"[green]Successfully queued dump job {job_id} with metadata[/green]")
 
         # Notify original requester with acceptance message
@@ -403,16 +417,31 @@ async def _handle_submit_callback(
 
         console.print("[green]Acceptance message sent successfully[/green]")
 
-        # Delete the admin confirmation message after successful job start
-        await query.delete_message()
+        # Delete the admin confirmation message after successful job start.
+        # Best-effort: the job is queued, and Telegram refuses to delete
+        # messages older than 48h.
+        try:
+            await query.delete_message()
+        except Exception as e:
+            console.print(f"[yellow]Could not delete review message for {request_id}: {e}[/yellow]")
+            try:
+                await query.edit_message_text(f" Request {request_id} accepted, job {job_id} queued")
+            except Exception:
+                pass
         await _cleanup_request(context, request_id)
 
     except Exception as e:
         console.print(f"[red]Error processing acceptance: {e}[/red]")
         console.print_exception()
-        await query.edit_message_text(
-            f" Error processing request {request_id}: {str(e)}"
-        )
+        if not queued:
+            # Nothing was queued: give the review back so it can be retried.
+            await _restore_pending_review(context, pending_review)
+        try:
+            await query.edit_message_text(
+                f" Error processing request {request_id}: {str(e)}"
+            )
+        except Exception:
+            pass
 
 
 async def accept_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -472,15 +501,17 @@ async def accept_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         request_id = context.args[0]
         options = "".join(context.args[1:]) if len(context.args) > 1 else ""
 
-    # Validate request_id exists in pending reviews
-    pending_review = await ReviewStorage.get_pending_review(context, request_id)
+    # Claim the pending review before queueing, so a second accept of the
+    # same request cannot queue it again.
+    pending_review = await ReviewStorage.claim_pending_review(context, request_id)
     if not pending_review:
         await message_queue.send_error(
             chat_id=chat.id,
-            text=f" Request {request_id} not found or expired",
+            text=f" Request {request_id} not found, expired or already accepted",
             context={"command": "accept", "error": "request_not_found", "request_id": request_id}
         )
         return
+    queued = False
 
     # Parse option flags
     use_alt = "a" in options
@@ -530,6 +561,7 @@ async def accept_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
         console.print(f"[blue]Queueing dump job {job.job_id} with metadata...[/blue]")
         job_id = await message_queue.queue_dump_job_with_metadata(enhanced_job_data)
+        queued = True
         console.print(f"[green]Successfully queued dump job {job_id} with metadata[/green]")
         response_text = f"job queued with ID {job_id}"
 
@@ -565,6 +597,9 @@ async def accept_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     except Exception as e:
         console.print(f"[red]Error processing acceptance: {e}[/red]")
         console.print_exception()
+        if not queued:
+            # Nothing was queued: give the review back so it can be retried.
+            await _restore_pending_review(context, pending_review)
         await message_queue.send_error(
             chat_id=chat.id,
             text=f" Error processing request {request_id}: {str(e)}",

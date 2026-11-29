@@ -76,6 +76,33 @@ class RedisStorage:
         return bool(await redis_client.delete(key))
 
     @classmethod
+    async def claim_pending_review(cls, request_id: str) -> Optional[PendingReview]:
+        """Atomically fetch and delete a pending review.
+
+        Only one caller gets the review: two accepts of the same request (a
+        double click, or a retry after a failed Telegram cleanup) cannot both
+        queue a job. GET and DEL run in one Lua script (GETDEL needs Redis
+        6.2).
+        """
+        _validate_request_id(request_id)
+        redis_client = await cls.get_redis_client()
+        key = cls._make_key(f"pending_reviews:{request_id}")
+        data = await redis_client.eval(
+            """
+            local value = redis.call('GET', KEYS[1])
+            if value then
+                redis.call('DEL', KEYS[1])
+            end
+            return value
+            """,
+            1,
+            key,
+        )
+        if not data:
+            return None
+        return PendingReview.model_validate_json(data)
+
+    @classmethod
     async def get_options_state(cls, request_id: str) -> AcceptOptionsState:
         """Get options state for a request_id, creating default if not exists (atomic)."""
         _validate_request_id(request_id)
@@ -220,6 +247,13 @@ class ReviewStorage:
     ) -> bool:
         """Remove a pending review. Returns True if removed, False if not found."""
         return await RedisStorage.remove_pending_review(request_id)
+
+    @staticmethod
+    async def claim_pending_review(
+        context: ContextTypes.DEFAULT_TYPE, request_id: str
+    ) -> Optional[PendingReview]:
+        """Atomically fetch and delete a pending review; None if already claimed."""
+        return await RedisStorage.claim_pending_review(request_id)
 
     @staticmethod
     async def get_options_state(

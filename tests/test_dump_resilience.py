@@ -171,3 +171,86 @@ async def test_verify_raises_when_bot_is_blocked_on_create(redis_client):
     # A blocked bot is a permanent error. The job must abort before heavy work.
     with pytest.raises(RuntimeError):
         await queue.verify_telegram_context(job_data)
+
+
+# --------------------------------------------------------------------------
+# Moderated accept: one review, one job
+# --------------------------------------------------------------------------
+
+
+def _review(request_id="abcd1234"):
+    from dumpyarabot.schemas import PendingReview
+
+    return PendingReview(
+        request_id=request_id,
+        original_chat_id=-1001,
+        original_message_id=11,
+        requester_id=5,
+        requester_username="someone",
+        url="https://example.com/fw.zip",
+        review_chat_id=-1002,
+        review_message_id=22,
+    )
+
+
+@pytest.fixture
+async def review_storage(redis_client, monkeypatch):
+    from dumpyarabot import redis_storage, storage
+
+    monkeypatch.setattr(redis_storage.RedisStorage, "_redis_client", redis_client)
+    monkeypatch.setattr(storage, "USE_REDIS", True)
+    return storage.ReviewStorage
+
+
+async def test_claim_pending_review_only_succeeds_once(review_storage):
+    await review_storage.store_pending_review(None, _review())
+
+    first = await review_storage.claim_pending_review(None, "abcd1234")
+    second = await review_storage.claim_pending_review(None, "abcd1234")
+
+    assert first is not None and first.url == "https://example.com/fw.zip"
+    assert second is None
+
+
+async def test_second_submit_after_failed_delete_does_not_queue_again(review_storage, monkeypatch):
+    """Telegram cannot delete a review message older than 48h. That used to
+    leave the review pending, and a second accept queued the job again."""
+    from dumpyarabot import moderated_handlers
+    from dumpyarabot.config import CALLBACK_SUBMIT_ACCEPTANCE
+
+    await review_storage.store_pending_review(None, _review())
+    queue = AsyncMock()
+    queue.queue_dump_job_with_metadata = AsyncMock(return_value="job1")
+    monkeypatch.setattr(moderated_handlers, "message_queue", queue)
+    monkeypatch.setattr(
+        moderated_handlers, "_create_status_message", AsyncMock(return_value=(1, -1003, "queued"))
+    )
+    query = AsyncMock()
+    query.delete_message = AsyncMock(side_effect=BadRequest("Message can't be deleted"))
+    context = SimpleNamespace(bot_data={})
+
+    callback_data = f"{CALLBACK_SUBMIT_ACCEPTANCE}abcd1234"
+    await moderated_handlers._handle_submit_callback(query, context, callback_data)
+    await moderated_handlers._handle_submit_callback(query, context, callback_data)
+
+    queue.queue_dump_job_with_metadata.assert_awaited_once()
+    assert await review_storage.get_pending_review(None, "abcd1234") is None
+
+
+async def test_failed_enqueue_gives_the_review_back(review_storage, monkeypatch):
+    from dumpyarabot import moderated_handlers
+    from dumpyarabot.config import CALLBACK_SUBMIT_ACCEPTANCE
+
+    await review_storage.store_pending_review(None, _review())
+    queue = AsyncMock()
+    queue.queue_dump_job_with_metadata = AsyncMock(side_effect=RuntimeError("redis down"))
+    monkeypatch.setattr(moderated_handlers, "message_queue", queue)
+    monkeypatch.setattr(
+        moderated_handlers, "_create_status_message", AsyncMock(return_value=(1, -1003, "queued"))
+    )
+
+    await moderated_handlers._handle_submit_callback(
+        AsyncMock(), SimpleNamespace(bot_data={}), f"{CALLBACK_SUBMIT_ACCEPTANCE}abcd1234"
+    )
+
+    assert await review_storage.get_pending_review(None, "abcd1234") is not None
