@@ -855,7 +855,7 @@ toml = [
 [[package]]
 name = "dumpyara"
 version = "1.1.0"
-source = { git = "https://github.com/AndroidDumps/pydumpyara?rev=b9f9e253b27bac506129fa8a57a07cab80cb12a1#b9f9e253b27bac506129fa8a57a07cab80cb12a1" }
+source = { git = "https://github.com/AndroidDumps/pydumpyara?rev=5f45955642ac0c17a367a6aed10d8c9d6cc19257#5f45955642ac0c17a367a6aed10d8c9d6cc19257" }
 dependencies = [
     { name = "brotli" },
     { name = "liblp" },
@@ -907,7 +907,7 @@ dev = [
 requires-dist = [
     { name = "aria2p", specifier = ">=0.12.0,<1.0.0" },
     { name = "arq", specifier = ">=0.27.0,<1.0.0" },
-    { name = "dumpyara", git = "https://github.com/AndroidDumps/pydumpyara?rev=b9f9e253b27bac506129fa8a57a07cab80cb12a1" },
+    { name = "dumpyara", git = "https://github.com/AndroidDumps/pydumpyara?rev=5f45955642ac0c17a367a6aed10d8c9d6cc19257" },
     { name = "httpx", specifier = ">=0.28.1,<1.0.0" },
     { name = "pillow", specifier = ">=12.1.1,<13.0.0" },
     { name = "pydantic", specifier = ">=2.12.5,<3.0.0" },
