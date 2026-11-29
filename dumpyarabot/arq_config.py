@@ -50,11 +50,6 @@ def get_redis_settings():
     )
 
 
-def get_job_result_ttl(status: str) -> int:
-    """Get TTL for job result based on status."""
-    return WorkerSettings.result_ttl.get(status, WorkerSettings.result_ttl["running"])
-
-
 class WorkerSettings:
     """ARQ Worker Settings configuration."""
 
@@ -78,7 +73,10 @@ class WorkerSettings:
     # below the 300s margin of the running_job key, so the owner record
     # outlives the in-progress key.
     in_progress_grace_s = 240
-    keep_result = 3600  # Keep job results for 1 hour (will be overridden by result_ttl)
+    # How long arq keeps a finished job's result. /status and /cancel read
+    # it; once it expires they report the job as not found. arq applies one
+    # TTL to every result (success or failure).
+    keep_result = 3 * 24 * 3600  # 3 days
     max_jobs = settings.ARQ_MAX_JOBS
 
     # Retry configuration
@@ -90,13 +88,6 @@ class WorkerSettings:
 
     # Logging
     log_results = True
-
-    # Result TTL configuration (seconds)
-    result_ttl = {
-        "completed": 60 * 24 * 3600,  # 60 days
-        "failed": 15 * 24 * 3600,     # 15 days
-        "running": 7 * 24 * 3600,     # 7 days
-    }
 
 
 # /cancel runs on the bot's update loop: wait this long for a running job to
