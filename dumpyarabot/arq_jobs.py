@@ -7,6 +7,7 @@ while preserving all Telegram messaging features and cross-chat functionality.
 import asyncio
 import re
 import tempfile
+import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,7 +34,7 @@ console = Console()
 
 # Ordering keys for the stored status text (STORE_LATEST_STATUS_TEXT keeps the
 # text with the highest sequence). Progress texts use their percentage, clamped
-# to 0-100. A terminal text (completed, failed, cancelled) uses a
+# to 0-100. A terminal text (completed, failed, cancelled, timed out) uses a
 # value above that range, thus no progress text that is still in flight (the
 # aria2 callback, PeriodicTimerUpdate, edits already queued for the consumer)
 # can replace it. Two terminal texts tie on the sequence, and the later
@@ -42,7 +43,12 @@ _MAX_PROGRESS_SEQUENCE: float = 100.0
 _TERMINAL_STATUS_SEQUENCE: float = 101.0
 
 # Progress "current_step" values that mark a terminal status.
-_TERMINAL_STEPS = frozenset({"Cancelled", "Failed"})
+_TERMINAL_STEPS = frozenset({"Cancelled", "Failed", "Timed out"})
+
+# arq's job_timeout cancels the job task the same way a user abort or a worker
+# shutdown does (CancelledError). A cancel that lands this close to the time
+# limit, with no user cancel flag, is treated as the timeout.
+_TIMEOUT_DETECTION_SLACK_S: float = 30.0
 
 # Patterns to sanitize from tracebacks to prevent credential exposure
 _SENSITIVE_PATTERNS = [
@@ -307,8 +313,16 @@ async def _send_failure_notification(
     job_data: Dict[str, Any],
     error_details: str,
     send_log: bool = True,
+    terminal_step: str = "Failed",
 ) -> None:
-    """Send a failure notification using existing message queue - PRESERVING ALL TELEGRAM FEATURES."""
+    """Send a failure notification using existing message queue - PRESERVING ALL TELEGRAM FEATURES.
+
+    Args:
+        job_data: The job.
+        error_details: The reason, shown in the message.
+        send_log: Whether to also send the failure log file.
+        terminal_step: The terminal state to render: "Failed" or "Timed out".
+    """
 
     try:
         # Recover last known progress from metadata history
@@ -320,7 +334,7 @@ async def _send_failure_notification(
         last_pct = last_progress.get("percentage", 0.0)
 
         failure_progress = {
-            "current_step": "Failed",
+            "current_step": terminal_step,
             "total_steps": 25,
             "current_step_number": len(progress_history),
             "percentage": last_pct,
@@ -329,7 +343,7 @@ async def _send_failure_notification(
 
         formatted_message = await format_comprehensive_progress_message(
             job_data,
-            f" Failed at: {last_step}",
+            f" {terminal_step} at: {last_step}",
             failure_progress,
             metadata,
         )
@@ -521,6 +535,7 @@ async def process_firmware_dump(ctx, job_data: Dict[str, Any]) -> Dict[str, Any]
     job_id = job_data["job_id"]
     console.print(f"[blue]ARQ processing job {job_id}[/blue]")
     job_token = None
+    started_at = time.monotonic()
     from dumpyarabot.arq_config import arq_pool
 
     try:
@@ -773,20 +788,31 @@ async def process_firmware_dump(ctx, job_data: Dict[str, Any]) -> Dict[str, Any]
                 await _send_cancelled_notification(job_data)
                 return {"success": False, "error": str(e), "metadata": job_data["metadata"]}
             except asyncio.CancelledError:
-                # ARQ's clean abort (Job.abort -> task.cancel) raises this.
-                # CancelledError is a BaseException, so the handler below never
-                # saw it and the progress message stayed frozen mid-dump.
-                console.print(f"[yellow]Job {job_id} aborted by cancellation request[/yellow]")
-                job_data["metadata"].update({
-                    "status": "cancelled",
-                    "end_time": datetime.now(timezone.utc).isoformat(),
-                    "error_context": {
-                        "message": f"Job {job_id} was cancelled",
-                        "current_step": "Cancellation requested",
-                        "failure_time": datetime.now(timezone.utc).isoformat(),
-                    }
-                })
-                await _send_cancelled_notification(job_data)
+                # CancelledError is a BaseException, so the handler below
+                # never sees it. Three things raise it, and each needs its
+                # own terminal state:
+                #  - a user abort (Job.abort -> task.cancel): "Cancelled".
+                #  - arq's job_timeout (wait_for cancels the task): "Timed out".
+                #  - a worker shutdown (SIGTERM/SIGINT): arq puts the job back
+                #    in the queue, so post no terminal state that the retry
+                #    would then have to fight.
+                reason = await _classify_job_cancellation(job_id, started_at)
+                if reason == "user":
+                    console.print(f"[yellow]Job {job_id} aborted by cancellation request[/yellow]")
+                    job_data["metadata"].update({
+                        "status": "cancelled",
+                        "end_time": datetime.now(timezone.utc).isoformat(),
+                        "error_context": {
+                            "message": f"Job {job_id} was cancelled",
+                            "current_step": "Cancellation requested",
+                            "failure_time": datetime.now(timezone.utc).isoformat(),
+                        }
+                    })
+                    await _send_cancelled_notification(job_data)
+                elif reason == "timeout":
+                    await _handle_job_timeout(job_data)
+                else:
+                    await _handle_worker_shutdown(ctx, job_data)
                 raise
             except Exception as e:
                 console.print(f"[red]Error in inner processing for job {job_id}: {e}[/red]")
@@ -849,6 +875,90 @@ async def process_firmware_dump(ctx, job_data: Dict[str, Any]) -> Dict[str, Any]
         # which runs AFTER ARQ's finish_job has deleted arq:in-progress. Clearing
         # running_job here would happen BEFORE finish_job, recreating the very
         # teardown race that prompted moving to a hook in the first place.
+
+
+async def _classify_job_cancellation(job_id: str, started_at: float) -> str:
+    """Tell why the job task got a CancelledError.
+
+    Args:
+        job_id: The job.
+        started_at: time.monotonic() at the start of the job.
+
+    Returns:
+        "user" if someone asked for the cancel (the cancel flag is set before
+        the abort), "timeout" if the job ran into job_timeout, else "shutdown".
+    """
+    from dumpyarabot.arq_config import WorkerSettings, arq_pool
+
+    try:
+        if await arq_pool.is_job_cancel_requested(job_id):
+            return "user"
+    except Exception as e:
+        console.print(f"[yellow]Could not read cancel flag for job {job_id}: {e}[/yellow]")
+
+    elapsed = time.monotonic() - started_at
+    if elapsed >= WorkerSettings.job_timeout - _TIMEOUT_DETECTION_SLACK_S:
+        return "timeout"
+    return "shutdown"
+
+
+async def _handle_job_timeout(job_data: Dict[str, Any]) -> None:
+    """Mark the job as timed out and render that terminal state."""
+    from dumpyarabot.arq_config import WorkerSettings
+
+    job_id = job_data["job_id"]
+    reason = f"Job exceeded the {WorkerSettings.job_timeout}s time limit"
+    console.print(f"[red]Job {job_id} timed out: {reason}[/red]")
+    metadata = job_data.get("metadata") or {}
+    progress_history = metadata.get("progress_history") or []
+    last_step = progress_history[-1].get("message") if progress_history else None
+    job_data["metadata"].update({
+        "status": "failed",
+        "end_time": datetime.now(timezone.utc).isoformat(),
+        "error_context": {
+            "message": reason,
+            "current_step": last_step or "Unknown step",
+            "last_successful_step": _derive_last_successful_step(progress_history, last_step),
+            "failure_time": datetime.now(timezone.utc).isoformat(),
+        },
+    })
+    await _send_failure_notification(job_data, reason, terminal_step="Timed out")
+
+
+async def _handle_worker_shutdown(ctx: Dict[str, Any], job_data: Dict[str, Any]) -> None:
+    """Handle a cancel from a worker shutdown.
+
+    arq puts the job back in the queue, thus the retry takes over the status
+    message. Post nothing, unless this was the last try: arq then fails the
+    job without running it again, and the message would stay mid-dump.
+    """
+    from dumpyarabot.arq_config import WorkerSettings
+
+    job_id = job_data["job_id"]
+    job_try = ctx.get("job_try") or 1
+    if job_try < WorkerSettings.max_tries:
+        console.print(
+            f"[yellow]Job {job_id} interrupted by worker shutdown (try {job_try}); "
+            f"arq will run it again[/yellow]"
+        )
+        return
+
+    reason = "Worker restarted during the dump and the job is out of retries. Please re-submit."
+    console.print(f"[red]Job {job_id} interrupted on its last try ({job_try})[/red]")
+    metadata = job_data.get("metadata") or {}
+    progress_history = metadata.get("progress_history") or []
+    last_step = progress_history[-1].get("message") if progress_history else None
+    job_data["metadata"].update({
+        "status": "failed",
+        "end_time": datetime.now(timezone.utc).isoformat(),
+        "error_context": {
+            "message": reason,
+            "current_step": last_step or "Unknown step",
+            "last_successful_step": _derive_last_successful_step(progress_history, last_step),
+            "failure_time": datetime.now(timezone.utc).isoformat(),
+        },
+    })
+    await _send_failure_notification(job_data, reason, send_log=False)
 
 
 class JobCancelledError(Exception):

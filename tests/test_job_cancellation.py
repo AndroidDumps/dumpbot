@@ -108,8 +108,9 @@ async def test_aborted_job_marks_its_message_and_reraises(monkeypatch):
     it and the progress message stayed at its last step for all time."""
     queue = AsyncMock()
     monkeypatch.setattr(arq_jobs, "message_queue", queue)
+    # The first checkpoint passes; the abort sets the flag before it cancels.
     monkeypatch.setattr(
-        arq_config.arq_pool, "is_job_cancel_requested", AsyncMock(return_value=False)
+        arq_config.arq_pool, "is_job_cancel_requested", AsyncMock(side_effect=[False, True])
     )
     _stub_requester(monkeypatch, None)
     # Stand in for a cancel that lands inside the dump.
@@ -227,3 +228,79 @@ async def test_failure_text_replaces_a_higher_download_progress(redis_client, mo
     # A progress text still in flight cannot bring the download back.
     await queue.store_latest_status_text("job1", "Downloading 45%", sequence=30.75)
     assert "Firmware Dump Failed" in await queue.get_latest_status_text("job1")
+
+
+def _job_for_cancel_path():
+    return {
+        "job_id": "0bf549f22360d904",
+        "initial_message_id": 777,
+        "initial_chat_id": -100500,
+        "dump_args": {"url": "https://example.com/fw.zip", "use_privdump": False},
+    }
+
+
+async def test_job_timeout_renders_timed_out_not_cancelled(monkeypatch):
+    """arq's job_timeout cancels the task like an abort does. With no cancel
+    flag and the time limit reached, the message must say "Timed out"."""
+    queue = AsyncMock()
+    monkeypatch.setattr(arq_jobs, "message_queue", queue)
+    monkeypatch.setattr(
+        arq_config.arq_pool, "is_job_cancel_requested", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(arq_config.WorkerSettings, "job_timeout", 0)
+    monkeypatch.setattr(
+        arq_jobs, "FirmwareDownloader", Mock(side_effect=asyncio.CancelledError)
+    )
+    job_data = _job_for_cancel_path()
+
+    with pytest.raises(asyncio.CancelledError):
+        await arq_jobs.process_firmware_dump({"job_id": job_data["job_id"]}, job_data)
+
+    assert job_data["metadata"]["status"] == "failed"
+    text = queue.send_status_update.await_args.kwargs["text"]
+    assert "Firmware Dump Timed Out" in text
+    assert "Cancelled" not in text
+    assert queue.store_latest_status_text.await_args.kwargs["sequence"] == arq_jobs._TERMINAL_STATUS_SEQUENCE
+
+
+async def test_worker_shutdown_posts_no_terminal_state(monkeypatch):
+    """A SIGTERM cancels the task and arq runs the job again. A "Cancelled"
+    text (terminal sequence) would hide every progress text of the retry."""
+    queue = AsyncMock()
+    monkeypatch.setattr(arq_jobs, "message_queue", queue)
+    monkeypatch.setattr(
+        arq_config.arq_pool, "is_job_cancel_requested", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        arq_jobs, "FirmwareDownloader", Mock(side_effect=asyncio.CancelledError)
+    )
+    job_data = _job_for_cancel_path()
+
+    with pytest.raises(asyncio.CancelledError):
+        await arq_jobs.process_firmware_dump(
+            {"job_id": job_data["job_id"], "job_try": 1}, job_data
+        )
+
+    queue.send_status_update.assert_not_awaited()
+    queue.store_latest_status_text.assert_not_awaited()
+
+
+async def test_worker_shutdown_on_last_try_renders_failure(monkeypatch):
+    """On the last try arq will not run the job again, so say so."""
+    queue = AsyncMock()
+    monkeypatch.setattr(arq_jobs, "message_queue", queue)
+    monkeypatch.setattr(
+        arq_config.arq_pool, "is_job_cancel_requested", AsyncMock(return_value=False)
+    )
+    monkeypatch.setattr(
+        arq_jobs, "FirmwareDownloader", Mock(side_effect=asyncio.CancelledError)
+    )
+    job_data = _job_for_cancel_path()
+
+    with pytest.raises(asyncio.CancelledError):
+        await arq_jobs.process_firmware_dump(
+            {"job_id": job_data["job_id"], "job_try": arq_config.WorkerSettings.max_tries},
+            job_data,
+        )
+
+    assert "Firmware Dump Failed" in queue.send_status_update.await_args.kwargs["text"]
