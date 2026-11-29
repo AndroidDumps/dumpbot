@@ -855,7 +855,7 @@ toml = [
 [[package]]
 name = "dumpyara"
 version = "1.1.0"
-source = { git = "https://github.com/AndroidDumps/pydumpyara?rev=99ffc03e4dc8b2c6063d51722b8095af7cc47a9a#99ffc03e4dc8b2c6063d51722b8095af7cc47a9a" }
+source = { git = "https://github.com/AndroidDumps/pydumpyara?rev=be980501d4bfccc97d3d8b391fc17a743a792c6d#be980501d4bfccc97d3d8b391fc17a743a792c6d" }
 dependencies = [
     { name = "brotli" },
     { name = "liblp" },
@@ -876,7 +876,6 @@ dependencies = [
     { name = "aria2p", version = "0.12.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "arq" },
     { name = "dumpyara" },
-    { name = "firmware-parsers" },
     { name = "httpx" },
     { name = "pillow" },
     { name = "pydantic" },
@@ -908,8 +907,7 @@ dev = [
 requires-dist = [
     { name = "aria2p", specifier = ">=0.12.0,<1.0.0" },
     { name = "arq", specifier = ">=0.27.0,<1.0.0" },
-    { name = "dumpyara", git = "https://github.com/AndroidDumps/pydumpyara?rev=99ffc03e4dc8b2c6063d51722b8095af7cc47a9a" },
-    { name = "firmware-parsers", git = "https://github.com/AndroidDumps/pydumpyara?subdirectory=firmware-parsers&rev=99ffc03e4dc8b2c6063d51722b8095af7cc47a9a" },
+    { name = "dumpyara", git = "https://github.com/AndroidDumps/pydumpyara?rev=be980501d4bfccc97d3d8b391fc17a743a792c6d" },
     { name = "httpx", specifier = ">=0.28.1,<1.0.0" },
     { name = "pillow", specifier = ">=12.1.1,<13.0.0" },
     { name = "pydantic", specifier = ">=2.12.5,<3.0.0" },
@@ -978,11 +976,6 @@ wheels = [
 lua = [
     { name = "lupa" },
 ]
-
-[[package]]
-name = "firmware-parsers"
-version = "0.1.0"
-source = { git = "https://github.com/AndroidDumps/pydumpyara?subdirectory=firmware-parsers&rev=99ffc03e4dc8b2c6063d51722b8095af7cc47a9a#99ffc03e4dc8b2c6063d51722b8095af7cc47a9a" }
 
 [[package]]
 name = "gitdb"
