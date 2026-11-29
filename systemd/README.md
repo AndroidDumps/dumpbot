@@ -13,6 +13,11 @@ which keeps the firmware worker out of `systemd-oomd`'s PSI kill path (see
 - `dumpyarabot-bot.service` — runs `python -m dumpyarabot` (the Telegram bot).
 - `dumpyarabot-worker@.service` — templated unit; `run_arq_worker.py worker_%i`
   (the ARQ job worker). `setup.sh` enables instances `@1` and `@2` by default.
+- `dumpyarabot-worker@2.service.d/work-dir.conf` — points worker 2's
+  `WORK_DIR_BASE` at `/dumps/bot`, so the two workers download and extract on
+  different disks instead of sharing `/dumps3`. Install it with
+  `sudo ln -s "$PWD/systemd/dumpyarabot-worker@2.service.d" /etc/systemd/system/`
+  and `sudo systemctl daemon-reload`.
 - `dumpyarabot.target` — convenience grouping; restart this to reload everything.
 
 The units assume:
