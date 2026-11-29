@@ -280,6 +280,87 @@ def validate_repo_name(kind: str, name: str) -> None:
         )
 
 
+# Characters git never allows in a ref name (git-check-ref-format(1)): ASCII
+# control characters, space, ~ ^ : ? * [ and backslash.
+_REF_FORBIDDEN_CHARS = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
+
+
+def branch_name_problem(name: str) -> str | None:
+    """Tell why ``name`` is not a valid branch name, like ``git check-ref-format --branch``.
+
+    Args:
+        name: The branch name, without ``refs/heads/``.
+
+    Returns:
+        The reason, or None if the name is valid.
+    """
+    if not name:
+        return "it is empty"
+    if name == "@":
+        return "it is '@'"
+    if name.startswith("-"):
+        return "it starts with '-'"
+    if _REF_FORBIDDEN_CHARS.search(name):
+        return "it contains a space, a control character or one of ~^:?*[\\"
+    if ".." in name:
+        return "it contains '..'"
+    if "@{" in name:
+        return "it contains '@{'"
+    if name.endswith(".") or name.endswith("/"):
+        return "it ends with '.' or '/'"
+    for component in name.split("/"):
+        if not component:
+            return "it has an empty path component"
+        if component.startswith("."):
+            return "a path component starts with '.'"
+        if component.endswith(".lock"):
+            return "a path component ends with '.lock'"
+    return None
+
+
+def sanitize_branch_name(name: str) -> str:
+    """Turn a firmware description into a valid branch name.
+
+    A name that is already valid is returned unchanged, so existing branches
+    keep matching. Otherwise spaces become '-', other forbidden characters
+    '_', and the structural rules (``..``, ``@{``, ``.lock``, leading '.' or
+    '-', empty components) are repaired.
+
+    Args:
+        name: The raw name.
+
+    Returns:
+        The sanitized name; may be empty if nothing usable is left.
+    """
+    name = name.strip().replace(" ", "-")
+    if branch_name_problem(name) is None:
+        return name
+    name = _REF_FORBIDDEN_CHARS.sub("_", name)
+    name = name.replace("@{", "@_")
+    while ".." in name:
+        name = name.replace("..", ".")
+    components = []
+    for component in name.split("/"):
+        component = component.lstrip(".")
+        while component.endswith(".lock"):
+            component = component[: -len(".lock")]
+        if component:
+            components.append(component)
+    name = "/".join(components).lstrip("-").rstrip(".")
+    return "" if name == "@" else name
+
+
+def validate_branch_name(name: str) -> None:
+    """Reject a branch name git would refuse.
+
+    Raises:
+        InvalidRepoNameError: If the name is not a valid branch name.
+    """
+    problem = branch_name_problem(name) if isinstance(name, str) else "it is not a string"
+    if problem:
+        raise InvalidRepoNameError(f"Invalid branch name {name!r}: {problem}")
+
+
 def find_case_insensitive(directory: Path, wanted: str, want_dir: bool) -> str | None:
     """Return the name of an entry in ``directory`` that equals ``wanted`` ignoring case.
 
@@ -400,7 +481,8 @@ class RepoManager:
             ``(repo_url, repo_path)``: the branch's web URL and ``dumps/<subgroup>/<repo>``.
 
         Raises:
-            InvalidRepoNameError: If a name is not a safe path component.
+            InvalidRepoNameError: If a name is not a safe path component, or
+                the branch is not a valid git branch name.
             BranchAlreadyExistsError: If the branch exists (or another worker
                 published it meanwhile) and ``force`` is False.
             RepoPublishError: If a git or filesystem step fails; the details
@@ -413,6 +495,7 @@ class RepoManager:
 
         validate_repo_name("repo_subgroup", repo_subgroup)
         validate_repo_name("repo_name", repo_name)
+        validate_branch_name(branch)
         org_dir = self.repo_root / self.org
         repo_subgroup = (
             find_case_insensitive(org_dir, repo_subgroup, want_dir=True) or repo_subgroup

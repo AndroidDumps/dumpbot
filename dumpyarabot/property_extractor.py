@@ -6,6 +6,7 @@ from rich.console import Console
 
 from dumpyarabot.process_utils import run_command, run_analysis_command
 from dumpyarabot.file_utils import expand_glob_paths, create_file_manifest
+from dumpyarabot.repo_manager import sanitize_branch_name
 
 console = Console()
 
@@ -416,8 +417,12 @@ class PropertyExtractor:
 
 
     def _generate_branch_name(self, props: Dict[str, Any]) -> str:
-        """Generate branch name from description and special keys."""
-        description = props.get("description", "")
+        """Generate branch name from description and special keys.
+
+        Raises:
+            ValueError: If no valid git branch name can be derived.
+        """
+        description = props.get("description") or ""
 
         # Append special keys if present
         if props.get("oplus_pipeline_key"):
@@ -427,12 +432,16 @@ class PropertyExtractor:
         else:
             branch = description
 
-        # Clean branch name
-        branch = branch.replace(" ", "-")
-        if branch.startswith(" "):
-            branch = branch[1:]
-
-        return branch
+        # Git refuses many characters and patterns in a ref name; fix them
+        # now, instead of failing at publish after the long import.
+        sanitized = sanitize_branch_name(branch)
+        if sanitized != branch.replace(" ", "-"):
+            console.print(f"[yellow]Sanitized branch name {branch!r} to {sanitized!r}[/yellow]")
+        if not sanitized:
+            raise ValueError(
+                f"Cannot derive a valid git branch name from the firmware description {description!r}"
+            )
+        return sanitized
 
     def _clean_properties(self, props: Dict[str, Any]) -> Dict[str, Any]:
         """Clean and format properties."""

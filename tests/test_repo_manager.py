@@ -605,3 +605,46 @@ async def test_cancel_after_publish_finishes_setup(tmp_path, repo_settings, monk
     assert _git(f"--git-dir={bare}", "symbolic-ref", "HEAD") == f"refs/heads/{BRANCH}"
     assert marker.read_text() == "ran\n"
     assert not (bare / "objects" / "pack" / "multi-pack-index").exists()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        DESCRIPTION,
+        "lagos_g-user 15 VVOB35.78-71-9 ecbb89 release-keys",
+        "OnePlus/OP5913L1 14 UKQ1.230924.001 1712345678:user/release-keys",
+        "foo..bar~baz^qux?x*y[z\\w",
+        "-leading-dash",
+        ".hidden/.also.lock",
+        "trailing.",
+        "a//b/",
+        "x@{y}",
+        "tab\there\x7f",
+        "release.lock.lock",
+    ],
+)
+def test_sanitized_branch_names_pass_git_check_ref_format(raw):
+    name = repo_manager.sanitize_branch_name(raw)
+    assert name
+    assert repo_manager.branch_name_problem(name) is None
+    subprocess.run(["git", "check-ref-format", "--branch", name], check=True, capture_output=True)
+
+
+def test_valid_branch_names_are_kept_unchanged():
+    """Existing branches must keep matching: a valid name is not rewritten."""
+    assert repo_manager.sanitize_branch_name(BRANCH) == BRANCH
+    assert repo_manager.sanitize_branch_name(DESCRIPTION) == DESCRIPTION.replace(" ", "-")
+
+
+@pytest.mark.parametrize("bad", ["", "-x", "a..b", "a b", "a:b", "x.lock", "a/.b", "end."])
+def test_branch_name_problem_agrees_with_git(bad):
+    assert repo_manager.branch_name_problem(bad) is not None
+    git = subprocess.run(["git", "check-ref-format", "--branch", bad], capture_output=True)
+    assert git.returncode != 0
+
+
+async def test_invalid_branch_is_rejected_before_import(tmp_path, repo_settings):
+    root, _ = repo_settings
+    with pytest.raises(InvalidRepoNameError, match="branch"):
+        await _dump(tmp_path, "work", branch="bad..branch")
+    assert list((root / "dumps").iterdir()) == []
