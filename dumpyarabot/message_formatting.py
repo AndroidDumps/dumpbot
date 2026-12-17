@@ -436,7 +436,8 @@ def format_device_properties_message(device_props: Dict[str, Any]) -> str:
 def format_channel_notification_message(
     device_props: Dict[str, Any],
     repo_url: str,
-    download_url: Optional[str] = None
+    origin_url: Optional[str] = None,
+    origin_via: Optional[str] = None,
 ) -> str:
     """
     Format a channel notification message.
@@ -444,18 +445,23 @@ def format_channel_notification_message(
     Args:
         device_props: Device properties
         repo_url: Repository URL
-        download_url: Optional firmware download URL
+        origin_url: Optional link to where the firmware came from
+        origin_via: Optional Telegram @handle to credit for the origin link
 
     Returns:
         Formatted notification message
     """
     device_info = format_device_properties_message(device_props)
 
-    # Format firmware link
-    firmware_link = f"[[firmware]({download_url})]" if download_url else ""
+    links = f"[[repo]({repo_url})]"
+    if origin_url:
+        # The handle sits outside any entity, so its _ must be escaped for
+        # legacy Markdown; Telegram still turns it into a mention.
+        via = f" via {escape_markdown(origin_via)}" if origin_via else ""
+        links += f" [[origin]({origin_url}){via}]"
 
     return f"""{device_info}
-[[repo]({repo_url})] {firmware_link}"""
+{links}"""
 
 
 def format_error_message(

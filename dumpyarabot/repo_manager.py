@@ -440,6 +440,75 @@ def repo_web_url(repo_path: str, branch: str) -> str:
     return f"{base}/{repo_path}/tree/?h={quote(branch, safe='')}"
 
 
+# otachecker.com agreed to channel links on condition that they are its direct
+# /download/ redirect targets, credited to its updates channel.
+OTACHECKER_HOST = "otachecker.com"
+OTACHECKER_CHANNEL = "@otachecker_updates"
+
+
+def _parse_whitelist(text: str) -> list[str]:
+    """Return the lower-case hostnames listed in whitelist.txt.
+
+    Entries are written like ``lolinet.com/``; a scheme or path is dropped so
+    they compare equal to ``urlparse(url).hostname``.
+    """
+    domains = []
+    for line in text.splitlines():
+        entry = line.split("#", 1)[0].strip().lower()
+        if not entry:
+            continue
+        if "://" in entry:
+            entry = entry.split("://", 1)[1]
+        entry = entry.split("/", 1)[0]
+        if entry:
+            domains.append(entry)
+    return domains
+
+
+def _is_otachecker(url: str) -> bool:
+    hostname = (urlparse(url).hostname or "").lower()
+    return hostname == OTACHECKER_HOST or hostname.endswith(f".{OTACHECKER_HOST}")
+
+
+async def _resolve_redirect(url: str) -> str | None:
+    """Return where ``url`` redirects to with one HEAD request, or None.
+
+    Only an absolute http(s) Location counts; any error yields None.
+    """
+    try:
+        async with httpx.AsyncClient(follow_redirects=False) as client:
+            response = await client.head(url, timeout=15.0)
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        console.print(f"[yellow]Could not resolve redirect for {url}: {e}[/yellow]")
+        return None
+    if not response.is_redirect:
+        return None
+    location = response.headers.get("location", "")
+    if urlparse(location).scheme not in ("http", "https"):
+        return None
+    return location
+
+
+async def _channel_origin_link(
+    download_url: str, is_whitelisted: bool, add_blacklist: bool
+) -> tuple[str | None, str | None]:
+    """Pick the origin link (and who to credit) for a channel post.
+
+    otachecker links are replaced by their redirect target and credited to
+    its channel; if they do not redirect, no origin link is posted.
+    """
+    if add_blacklist:
+        return None, None
+    if _is_otachecker(download_url):
+        target = await _resolve_redirect(download_url)
+        if target:
+            return target, OTACHECKER_CHANNEL
+        return None, None
+    if is_whitelisted:
+        return download_url, None
+    return None, None
+
+
 class RepoManager:
     """Commit a dump and publish it into its bare repository."""
 
@@ -833,15 +902,16 @@ class RepoManager:
             httpx.HTTPError: If the Telegram API cannot be reached.
         """
         console.print("[blue]Sending channel notification...[/blue]")
-        include_download_url = is_whitelisted and not add_blacklist
-        if include_download_url:
-            console.print("[blue]Including firmware link in channel notification[/blue]")
+        origin_url, origin_via = await _channel_origin_link(
+            download_url, is_whitelisted, add_blacklist
+        )
+        if origin_url:
+            console.print("[blue]Including origin link in channel notification[/blue]")
         else:
-            console.print("[blue]Sending channel notification without firmware link[/blue]")
+            console.print("[blue]Sending channel notification without origin link[/blue]")
 
-        # Build notification message using utility function
         message = format_channel_notification_message(
-            device_props, repo_url, download_url if include_download_url else None
+            device_props, repo_url, origin_url, origin_via
         )
 
         # Send to channel via Telegram API (use custom base URL if configured)
@@ -884,7 +954,7 @@ class RepoManager:
 
         try:
             with open(whitelist_file, 'r') as f:
-                whitelist_domains = [line.strip() for line in f if line.strip()]
+                whitelist_domains = _parse_whitelist(f.read())
 
             hostname = (urlparse(url).hostname or "").lower()
 
