@@ -855,7 +855,7 @@ toml = [
 [[package]]
 name = "dumpyara"
 version = "1.1.0"
-source = { git = "https://github.com/AndroidDumps/pydumpyara?rev=5f45955642ac0c17a367a6aed10d8c9d6cc19257#5f45955642ac0c17a367a6aed10d8c9d6cc19257" }
+source = { git = "https://github.com/AndroidDumps/pydumpyara?rev=37b4e7f742287f3d30d966e66999a47a3d8e5d66#37b4e7f742287f3d30d966e66999a47a3d8e5d66" }
 dependencies = [
     { name = "brotli" },
     { name = "liblp" },
@@ -907,7 +907,7 @@ dev = [
 requires-dist = [
     { name = "aria2p", specifier = ">=0.12.0,<1.0.0" },
     { name = "arq", specifier = ">=0.27.0,<1.0.0" },
-    { name = "dumpyara", git = "https://github.com/AndroidDumps/pydumpyara?rev=5f45955642ac0c17a367a6aed10d8c9d6cc19257" },
+    { name = "dumpyara", git = "https://github.com/AndroidDumps/pydumpyara?rev=37b4e7f742287f3d30d966e66999a47a3d8e5d66" },
     { name = "httpx", specifier = ">=0.28.1,<1.0.0" },
     { name = "pillow", specifier = ">=12.1.1,<13.0.0" },
     { name = "pydantic", specifier = ">=2.12.5,<3.0.0" },
@@ -1671,7 +1671,7 @@ wheels = [
 [[package]]
 name = "otadump"
 version = "0.1.3"
-source = { git = "https://github.com/AndroidDumps/otadump?rev=ca867b2f587eb5cb56413fe81f53dcfa61423758#ca867b2f587eb5cb56413fe81f53dcfa61423758" }
+source = { git = "https://github.com/AndroidDumps/otadump?rev=d1c934f69ddee068cbe5f2499094fc679431384f#d1c934f69ddee068cbe5f2499094fc679431384f" }
 
 [[package]]
 name = "packaging"

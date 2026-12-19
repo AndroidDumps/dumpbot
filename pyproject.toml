@@ -4,7 +4,7 @@ authors = [
 ]
 requires-python = "<4.0,>=3.10"
 dependencies = [
-    "dumpyara @ git+https://github.com/AndroidDumps/pydumpyara@5f45955642ac0c17a367a6aed10d8c9d6cc19257",
+    "dumpyara @ git+https://github.com/AndroidDumps/pydumpyara@37b4e7f742287f3d30d966e66999a47a3d8e5d66",
     "python-telegram-bot[job-queue]>=22.7,<23.0",
     "pydantic>=2.12.5,<3.0.0",
     "httpx>=0.28.1,<1.0.0",
