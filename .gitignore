@@ -3,6 +3,8 @@
 *test*
 !tests/
 !tests/**
+!dumpyarabot/**/*.py
+!tests/**/*.py
 *__pycache__*
 .idea/
 venv/

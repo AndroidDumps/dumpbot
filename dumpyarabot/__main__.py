@@ -7,7 +7,8 @@ from telegram.ext import (ApplicationBuilder, CallbackQueryHandler,
                           CommandHandler, ContextTypes, MessageHandler,
                           filters, JobQueue)
 
-from dumpyarabot.handlers import cancel_dump, clear_queue, dump, help_command, restart, status
+from dumpyarabot.handlers import (cancel_dump, clear_queue, dump, help_command,
+                                  restart, status, worker_logs_command)
 from dumpyarabot.message_queue import message_queue, sanitize_telegram_error
 from dumpyarabot.mockup_handlers import (handle_enhanced_callback_query,
                                          mockup_command)
@@ -196,6 +197,9 @@ if __name__ == "__main__":
 
     clearqueue_handler = CommandHandler("clearqueue", clear_queue)
 
+    # Worker logs (dump group admins only)
+    logs_handler = CommandHandler("logs", worker_logs_command)
+
     # Add all handlers
     application.add_handler(dump_handler)
     application.add_handler(cancel_dump_handler)
@@ -208,6 +212,7 @@ if __name__ == "__main__":
     application.add_handler(callback_handler)
     application.add_handler(restart_handler)
     application.add_handler(clearqueue_handler)
+    application.add_handler(logs_handler)
     application.add_error_handler(_handle_application_error)
 
     application.post_init = _startup_init

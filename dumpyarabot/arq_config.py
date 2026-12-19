@@ -5,6 +5,7 @@ that integrates with the existing Redis configuration.
 """
 
 import asyncio
+import contextvars
 import json
 import os
 import re
@@ -35,6 +36,20 @@ from dumpyarabot.config import settings
 from dumpyarabot.schemas import JobCancelResult
 
 console = Console()
+
+# Name of the worker process (run_arq_worker.py), recorded in running_job
+# metadata so /logs can show which named worker runs a job.
+_worker_name: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "arq_worker_name", default=None
+)
+
+
+def set_worker_name(worker_name: Optional[str]) -> None:
+    _worker_name.set(worker_name)
+
+
+def get_worker_name() -> Optional[str]:
+    return _worker_name.get()
 
 
 def get_redis_settings():
@@ -213,12 +228,18 @@ class ARQPool:
         """
         pool = await self.get_pool()
         pid = os.getpid()
-        payload = json.dumps({
+        payload: Dict[str, Any] = {
             "worker_id": worker_id,
             "pid": pid,
             "start_time": _proc_start_time(pid),
             "boot_id": _read_boot_id(),
-        })
+        }
+        # The bot lists which named worker owns a job (worker_logs); the
+        # worker_id stays the legacy arq@<job prefix> every test compares on.
+        worker_name = _worker_name.get()
+        if worker_name:
+            payload["worker_name"] = worker_name
+        payload = json.dumps(payload)
         await pool.set(
             self._make_running_job_key(job_id),
             payload,

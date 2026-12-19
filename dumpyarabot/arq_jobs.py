@@ -34,6 +34,10 @@ from dumpyarabot.process_utils import (
 from dumpyarabot.property_extractor import PropertyExtractor
 from dumpyarabot.repo_manager import BranchAlreadyExistsError, RepoManager
 from dumpyarabot.schemas import DumpJob
+from dumpyarabot.worker_logs import (clear_active_job_log_context,
+                                     get_current_worker_name,
+                                     set_active_job_log_context,
+                                     set_worker_status)
 
 console = Console()
 
@@ -604,10 +608,21 @@ async def process_firmware_dump(ctx, job_data: Dict[str, Any]) -> Dict[str, Any]
         The job result, with ``success`` and ``metadata``.
     """
     job_id = job_data["job_id"]
+    arq_job_id = ctx.get("job_id")
     console.print(f"[blue]ARQ processing job {job_id}[/blue]")
     job_token = None
     started_at = time.monotonic()
     from dumpyarabot.arq_config import arq_pool
+
+    dump_args = job_data.get("dump_args") or {}
+    privdump = bool(dump_args.get("privdump"))
+    set_active_job_log_context(
+        job_id=arq_job_id,
+        privdump=privdump,
+        private_url=dump_args.get("url") if privdump else None,
+        worker_name=get_current_worker_name(),
+    )
+    await set_worker_status("busy", current_job_id=arq_job_id)
 
     try:
         # Initialize metadata
@@ -918,6 +933,8 @@ async def process_firmware_dump(ctx, job_data: Dict[str, Any]) -> Dict[str, Any]
     finally:
         if job_token is not None:
             reset_current_job_id(job_token)
+        clear_active_job_log_context(arq_job_id)
+        await set_worker_status("idle")
         # Ownership cleanup moved to the after_job_end hook (arq_config.after_job_end)
         # which runs AFTER ARQ's finish_job has deleted arq:in-progress. Clearing
         # running_job here would happen BEFORE finish_job, recreating the very

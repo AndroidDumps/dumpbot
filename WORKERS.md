@@ -161,7 +161,27 @@ services:
 /status abc123def
 ```
 
+#### Worker & Job Logs
+
+`/logs` is restricted to dump group administrators. Workers tee their
+stdout/stderr into Redis ring buffers, and failing commands (7z, git, aria2c)
+add the tail of their output to the same buffer.
+
+```bash
+/logs                              # worker and job overview
+/logs worker_1 80                  # last 80 lines of a worker's log
+/logs 1                            # numeric shorthand for worker_1
+/logs abc123def file               # download a job's full log as a .txt
+```
+
+Usage: `/logs <worker|job_id> [lines|file]`. Inline previews are capped at
+`MAX_LOG_TAIL_LINES`; `file` sends the whole buffer as a document. Secrets
+(bot token, `Bearer`/`Authorization` headers, `token=`/`password=`, URL
+credentials and query strings) and private-dump URLs are redacted before a
+line is stored.
+
 #### Redis CLI Monitoring
+
 ```bash
 # Check ARQ worker health keys
 redis-cli KEYS "dumpyarabot:arq_jobs:health-check*"

@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from telegram import InlineKeyboardMarkup
 
 from dumpyarabot.config import (CALLBACK_ACCEPT, CALLBACK_CANCEL_REQUEST,
-                                CALLBACK_REJECT,
+                                CALLBACK_LOGS_PREFIX, CALLBACK_REJECT,
                                 CALLBACK_RESTART_CANCEL, CALLBACK_RESTART_CONFIRM,
                                 CALLBACK_SUBMIT_ACCEPTANCE, CALLBACK_TOGGLE_ALT,
                                 CALLBACK_TOGGLE_FORCE, CALLBACK_TOGGLE_PRIVDUMP)
@@ -546,6 +546,13 @@ async def handle_enhanced_callback_query(
         or callback_data.startswith(CALLBACK_MOCKUP_DELETE)
     ):
         await handle_mockup_callback(update, context)
+        return
+
+    # Worker-log callbacks own their answer() call (it may be an alert).
+    if callback_data.startswith(CALLBACK_LOGS_PREFIX):
+        from dumpyarabot.handlers import handle_logs_callback
+
+        await handle_logs_callback(update, context)
         return
 
     # For all other callbacks, use existing logic from moderated_handlers

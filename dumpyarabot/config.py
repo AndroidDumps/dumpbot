@@ -124,6 +124,12 @@ CALLBACK_TOGGLE_PRIVDUMP = "toggle_privdump_"
 CALLBACK_SUBMIT_ACCEPTANCE = "submit_accept_"
 CALLBACK_CANCEL_REQUEST = "cancel_req_"
 
+# Worker log view (short prefixes keep callback_data under Telegram's 64 bytes)
+CALLBACK_LOGS_PREFIX = "logs:"
+CALLBACK_LOGS_OVERVIEW = "logs:ov"
+CALLBACK_LOGS_VIEW = "logs:v:"  # logs:v:w:<worker_name> or logs:v:j:<job_id>
+CALLBACK_LOGS_FILE = "logs:f:"  # logs:f:w:<worker_name> or logs:f:j:<job_id>
+
 # Bot command definitions for Telegram menu
 USER_COMMANDS = [
     ("dump", "Start a firmware dump with URL and options"),
@@ -140,6 +146,7 @@ INTERNAL_COMMANDS = [
 ADMIN_COMMANDS = [
     ("restart", "Restart the bot"),
     ("clearqueue", "Flush all queued (not yet running) jobs"),
+    ("logs", "View worker and job logs"),
 ]
 
 EMPTY_COMMANDS = []

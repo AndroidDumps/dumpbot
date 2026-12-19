@@ -27,10 +27,14 @@ from dumpyarabot.arq_config import (
     after_job_end,
     on_job_start,
     on_startup,
+    set_worker_name,
     shutdown_arq,
 )
 from dumpyarabot.config import settings as _settings
 from dumpyarabot.message_queue import message_queue
+from dumpyarabot.worker_logs import (get_worker_log_capture,
+                                     install_worker_log_capture,
+                                     set_worker_status)
 
 console = Console()
 
@@ -54,6 +58,9 @@ class ARQWorkerManager:
         """Start the ARQ worker."""
         console.print(f"[green]Starting ARQ worker: {self.worker_name}[/green]")
 
+        set_worker_name(self.worker_name)
+        await install_worker_log_capture(self.worker_name).start()
+
         try:
             # Create worker with our settings using the correct API
             self.worker = arq.Worker(
@@ -69,6 +76,7 @@ class ARQWorkerManager:
                 on_startup=on_startup,
                 on_job_start=on_job_start,
                 after_job_end=after_job_end,
+                ctx={"worker_name": self.worker_name},
             )
             # arq's default (job_timeout + 10s) is too short for the teardown
             # of a timed-out dump; see WorkerSettings.in_progress_grace_s.
@@ -148,6 +156,7 @@ class ARQWorkerManager:
             return
         self.draining = True
         self.worker.allow_pick_jobs = False
+        asyncio.get_running_loop().create_task(set_worker_status("draining"))
         running = sum(not t.done() for t in self.worker.tasks.values())
         console.print(
             f"[yellow]Draining worker {self.worker_name}: no new jobs, "
@@ -166,6 +175,10 @@ class ARQWorkerManager:
     async def shutdown(self):
         """Gracefully shutdown the worker."""
         console.print(f"[yellow]Shutting down worker {self.worker_name}...[/yellow]")
+
+        capture = get_worker_log_capture()
+        if capture is not None:
+            await capture.stop()
 
         if self.worker:
             await self.worker.close()

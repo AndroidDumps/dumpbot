@@ -1,4 +1,5 @@
 import asyncio
+import html
 import secrets
 from typing import Optional
 
@@ -683,3 +684,266 @@ async def handle_restart_callback(update: Update, context: ContextTypes.DEFAULT_
             f" *Status:* Bot restart was cancelled. Bot continues running normally.",
             parse_mode=settings.DEFAULT_PARSE_MODE
         )
+
+
+# --- Worker logs (/logs, admin-only in the dump group) ------------------------
+
+LOG_DENIED_MESSAGE = (
+    "❌ You don't have permission to view worker logs. "
+    "Only dump group administrators can use this command."
+)
+LOG_CALLBACK_DENIED_MESSAGE = "Only dump group administrators can view worker logs."
+LOG_USAGE = (
+    "<b>Usage</b>: <code>/logs &lt;worker|job_id&gt; [lines|file]</code>\n"
+    "Use <code>/logs</code> for the worker and job overview."
+)
+
+
+async def _send_logs_document(
+    chat_id: int,
+    kind: str,
+    target: str,
+    lines: list[str],
+    reply_to_message_id: int | None,
+) -> None:
+    """Queue a log file, or a short reply when there is nothing to send."""
+    from dumpyarabot import worker_logs
+
+    if not lines:
+        await message_queue.send_reply(
+            chat_id=chat_id,
+            text=f"No logs recorded yet for <code>{html.escape(str(target), quote=False)}</code>.",
+            parse_mode="HTML",
+            reply_to_message_id=reply_to_message_id,
+            context={"command": "logs", "target": target, "empty": True},
+        )
+        return
+    await message_queue.send_document(
+        chat_id=chat_id,
+        content=worker_logs.render_document(lines),
+        filename=worker_logs.log_filename(kind, target),
+    )
+
+
+async def worker_logs_command(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Handler for the admin-only /logs command in the dump group."""
+    from dumpyarabot import worker_logs
+    from dumpyarabot.message_queue import (MessagePriority, MessageType,
+                                           QueuedMessage)
+
+    chat = update.effective_chat
+    message = update.effective_message
+    user = update.effective_user
+
+    if not chat or not message or not user:
+        return
+
+    if chat.id not in settings.ALLOWED_CHATS:
+        return
+
+    permission = await check_admin_permissions(update, context, require_admin=True)
+    if not permission.allowed:
+        if permission.verification_failed:
+            text = VERIFICATION_FAILED_MESSAGE
+            error_kind = "verification_failed"
+        else:
+            text = LOG_DENIED_MESSAGE
+            error_kind = "permission_denied"
+        await message_queue.send_error(
+            chat_id=chat.id,
+            text=text,
+            context={"command": "logs", "user_id": user.id, "error": error_kind},
+        )
+        return
+
+    args = context.args or []
+
+    if not args:
+        try:
+            text, keyboard_dict = await worker_logs.format_logs_overview()
+        except Exception as e:
+            await message_queue.send_error(
+                chat_id=chat.id,
+                text=f"Could not read worker logs: {html.escape(str(e), quote=False)}",
+                context={"command": "logs", "error": "read_failed"},
+            )
+            return
+        await message_queue.publish(
+            QueuedMessage(
+                type=MessageType.COMMAND_REPLY,
+                priority=MessagePriority.HIGH,
+                chat_id=chat.id,
+                text=text,
+                parse_mode="HTML",
+                reply_to_message_id=message.message_id,
+                keyboard=keyboard_dict,
+                disable_web_page_preview=True,
+                context={"command": "logs"},
+            )
+        )
+        return
+
+    target = args[0]
+    kind, resolved = await worker_logs.resolve_log_target(target)
+    if kind is None or resolved is None:
+        await message_queue.send_reply(
+            chat_id=chat.id,
+            text=(
+                f"<b>Log target not found</b>: <code>{html.escape(str(target), quote=False)}</code>\n"
+                "Use <code>/logs</code> for the available workers and jobs."
+            ),
+            parse_mode="HTML",
+            reply_to_message_id=message.message_id,
+            context={"command": "logs", "error": "not_found"},
+        )
+        return
+
+    arg2 = args[1].lower() if len(args) > 1 else ""
+    want_file = False
+    show_lines = worker_logs.DEFAULT_LOG_TAIL_LINES
+    if arg2 in {"file", "full", "doc", "txt"}:
+        want_file = True
+    elif arg2:
+        try:
+            n = int(arg2)
+        except ValueError:
+            n = 0
+        if n <= 0:
+            await message_queue.send_reply(
+                chat_id=chat.id,
+                text=LOG_USAGE,
+                parse_mode="HTML",
+                reply_to_message_id=message.message_id,
+                context={"command": "logs", "error": "bad_args"},
+            )
+            return
+        show_lines = min(n, 500)
+
+    lines = await worker_logs.get_target_log_lines(kind, resolved)
+
+    if want_file:
+        await _send_logs_document(chat.id, kind, resolved, lines, message.message_id)
+        return
+    if show_lines > worker_logs.MAX_LOG_TAIL_LINES:
+        await _send_logs_document(
+            chat.id, kind, resolved, lines[-show_lines:], message.message_id
+        )
+        return
+
+    text = worker_logs.log_view_text(kind, resolved, lines, show_lines)
+    if len(text) > worker_logs.MAX_INLINE_LOG_CHARS + 300:
+        await _send_logs_document(
+            chat.id, kind, resolved, lines[-show_lines:], message.message_id
+        )
+        return
+    await message_queue.publish(
+        QueuedMessage(
+            type=MessageType.COMMAND_REPLY,
+            priority=MessagePriority.HIGH,
+            chat_id=chat.id,
+            text=text,
+            parse_mode="HTML",
+            reply_to_message_id=message.message_id,
+            keyboard=worker_logs.log_view_keyboard(kind, resolved),
+            disable_web_page_preview=True,
+            context={"command": "logs", "target": resolved},
+        )
+    )
+
+
+async def handle_logs_callback(
+    update: Update, context: ContextTypes.DEFAULT_TYPE
+) -> None:
+    """Handle the logs:* inline keyboard callbacks (admin-only)."""
+    from dumpyarabot import worker_logs
+    from dumpyarabot.config import (CALLBACK_LOGS_FILE, CALLBACK_LOGS_OVERVIEW,
+                                    CALLBACK_LOGS_VIEW)
+
+    query = update.callback_query
+    user = update.effective_user
+    chat = update.effective_chat or (
+        query.message.chat if query and query.message else None
+    )
+
+    if not query or not user or not chat or not query.data:
+        return
+
+    if chat.id not in settings.ALLOWED_CHATS:
+        await query.answer("Unauthorized chat.", show_alert=True)
+        return
+
+    permission = await check_admin_permissions(update, context, require_admin=True)
+    if not permission.allowed:
+        await query.answer(
+            (
+                VERIFICATION_FAILED_MESSAGE
+                if permission.verification_failed
+                else LOG_CALLBACK_DENIED_MESSAGE
+            ),
+            show_alert=True,
+        )
+        return
+
+    data = query.data
+
+    if data == CALLBACK_LOGS_OVERVIEW:
+        text, keyboard_dict = await worker_logs.format_logs_overview()
+        await query.answer()
+        try:
+            await query.edit_message_text(
+                text=text,
+                parse_mode="HTML",
+                reply_markup=worker_logs.keyboard_dict_to_markup(keyboard_dict),
+                disable_web_page_preview=True,
+            )
+        except BadRequest as exc:
+            if "message is not modified" not in str(exc).lower():
+                raise
+        return
+
+    prefix = (
+        CALLBACK_LOGS_FILE
+        if data.startswith(CALLBACK_LOGS_FILE)
+        else CALLBACK_LOGS_VIEW
+    )
+    if not data.startswith(prefix):
+        await query.answer()
+        return
+
+    rest = data[len(prefix) :]
+    marker, _, target = rest.partition(":")
+    kind = {"w": "worker", "j": "job"}.get(marker)
+    if kind is None or not target:
+        await query.answer("Invalid log target.", show_alert=True)
+        return
+
+    lines = await worker_logs.get_target_log_lines(kind, target)
+
+    if prefix == CALLBACK_LOGS_FILE:
+        if not lines:
+            await query.answer(f"No logs recorded yet for {target}.", show_alert=True)
+            return
+        await query.answer("Sending log file...")
+        await message_queue.send_document(
+            chat_id=chat.id,
+            content=worker_logs.render_document(lines),
+            filename=worker_logs.log_filename(kind, target),
+        )
+        return
+
+    await query.answer()
+    text = worker_logs.log_view_text(kind, target, lines, len(lines))
+    try:
+        await query.edit_message_text(
+            text=text,
+            parse_mode="HTML",
+            reply_markup=worker_logs.keyboard_dict_to_markup(
+                worker_logs.log_view_keyboard(kind, target)
+            ),
+            disable_web_page_preview=True,
+        )
+    except BadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise

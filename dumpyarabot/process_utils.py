@@ -22,6 +22,19 @@ ONE_HOUR = 3600.0
 _T = TypeVar("_T")
 
 
+def _record_command_failure(command: List[str], returncode: int, output: str) -> None:
+    """Copy the tail of a failed command's output into the worker/job logs.
+
+    quiet commands print nothing, and a long stderr is only printed when it is
+    short, so without this a failed 7z/git/aria2c run leaves no trace in /logs.
+    """
+    from dumpyarabot.worker_logs import record_worker_log_line
+
+    tail = "\n".join(output.strip().splitlines()[-15:])[-1500:]
+    if tail:
+        record_worker_log_line(f"$ {' '.join(command)} (exit {returncode})\n{tail}")
+
+
 def absorb_current_task_cancel() -> None:
     """Undo the cancel request of the current task after catching it.
 
@@ -232,6 +245,9 @@ async def run_command(
             command=command,
         )
 
+        if not result.success:
+            _record_command_failure(command, result.returncode, stderr or stdout)
+
         # Log result
         if not quiet:
             if result.success:
@@ -262,6 +278,8 @@ async def run_command(
             command=command,
             timeout_occurred=True,
         )
+
+        _record_command_failure(command, -1, "timed out")
 
         if not quiet:
             console.print(f"[red]{log_desc} timed out after {timeout}s[/red]")
@@ -356,6 +374,7 @@ async def run_command_with_input(
     except asyncio.TimeoutError:
         _kill_process_tree(process)
         await process.wait()
+        _record_command_failure(command, -1, "timed out")
         raise ProcessException(
             f"Command timed out after {timeout}s: {' '.join(command)}",
             ProcessResult(-1, stderr="Command timed out", command=command, timeout_occurred=True),
@@ -369,6 +388,7 @@ async def run_command_with_input(
 
     if returncode != 0:
         stderr = stderr_bytes.decode(errors="replace")
+        _record_command_failure(command, returncode, stderr)
         raise ProcessException(
             f"Command failed: {' '.join(command)} - {stderr.strip()}",
             ProcessResult(returncode, stderr=stderr, command=command),
@@ -441,6 +461,9 @@ async def run_command_with_file_output(
             command=command,
         )
 
+        if not result.success:
+            _record_command_failure(command, result.returncode, stderr)
+
         # Log result
         if not quiet:
             if result.success:
@@ -464,6 +487,8 @@ async def run_command_with_file_output(
             command=command,
             timeout_occurred=True,
         )
+
+        _record_command_failure(command, -1, "timed out")
 
         if not quiet:
             console.print(f"[red]{log_desc} timed out after {timeout}s[/red]")
