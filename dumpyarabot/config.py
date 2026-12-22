@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     WORK_DIR_BASE: Optional[str] = None
     WORK_DIR_MIN_FREE_GB: int = 100
 
+    # HTTP(S) proxy (http://user:pass@host:port) to retry a download through
+    # when the direct download fails. Set it only in the deployment's .env.
+    DOWNLOAD_PROXY: Optional[str] = None
+
     # Telegram formatting configuration
     DEFAULT_PARSE_MODE: str = "Markdown"
     TELEGRAM_TEXT_READ_TIMEOUT: float = 60.0

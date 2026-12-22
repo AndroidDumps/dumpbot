@@ -9,6 +9,7 @@ import httpx
 from rich.console import Console
 
 from dumpyarabot.aria2_manager import Aria2Manager, DownloadProgress
+from dumpyarabot.config import settings
 from dumpyarabot.schemas import DumpJob
 from dumpyarabot.process_utils import run_download_command
 from dumpyarabot.file_utils import get_latest_file_in_directory, safe_remove_file, get_file_size_formatted
@@ -17,6 +18,17 @@ console = Console()
 
 # Type alias for the optional progress callback
 ProgressCallback = Callable[[DownloadProgress], Coroutine[None, None, None]]
+
+
+def _redact_proxy(text: str, proxy: str | None) -> str:
+    """Hide the proxy URL (it carries credentials) from logged errors."""
+    if not proxy:
+        return text
+    text = text.replace(proxy, "[proxy]")
+    parts = urlparse(proxy)
+    if parts.password:
+        text = text.replace(parts.password, "[REDACTED]")
+    return text
 
 
 class FirmwareDownloader:
@@ -192,38 +204,71 @@ class FirmwareDownloader:
 
         return str(latest_file)
 
+    async def _aria2_attempt(
+        self,
+        aria2: Aria2Manager,
+        url: str,
+        proxy: str | None,
+        on_progress: ProgressCallback | None,
+    ) -> str | None:
+        """Run one aria2 download; return the file path, or None if none appeared."""
+        if proxy:
+            console.print("[yellow]Retrying the download through the proxy...[/yellow]")
+        # The proxy is slower (~2 MB/s with 16 connections), so give it longer;
+        # direct try + proxy try + extraction must fit arq's 2h job_timeout.
+        timeout = 3600.0 if proxy else 1800.0
+        async for progress in aria2.download(
+            url, poll_interval=3.0, timeout=timeout, proxy=proxy
+        ):
+            if on_progress:
+                try:
+                    await on_progress(progress)
+                except Exception as cb_err:
+                    # Don't let a Telegram/callback error kill the download
+                    console.print(f"[yellow]Progress callback error (ignored): {cb_err}[/yellow]")
+        return aria2.get_downloaded_file_path()
+
     async def _download_default(
         self, url: str, on_progress: ProgressCallback | None = None
     ) -> str:
-        """Download using aria2 RPC (with live progress) and wget fallback."""
-        # --- Try aria2 RPC first ---
+        """Download using aria2 RPC (with live progress) and wget fallback.
+
+        If settings.DOWNLOAD_PROXY is set and the direct aria2 download fails,
+        aria2 retries once through the proxy before falling back to wget.
+        """
+        proxy = settings.DOWNLOAD_PROXY
+        attempts: list[str | None] = [None, proxy] if proxy else [None]
+        errors: list[str] = []
         aria2_failed = False
-        aria2_error = ""
         try:
             async with Aria2Manager(str(self.work_dir)) as aria2:
-                async for progress in aria2.download(url, poll_interval=3.0, timeout=1800.0):
-                    if on_progress:
-                        try:
-                            await on_progress(progress)
-                        except Exception as cb_err:
-                            # Don't let a Telegram/callback error kill the download
-                            console.print(f"[yellow]Progress callback error (ignored): {cb_err}[/yellow]")
-
-                # Download finished successfully
-                downloaded = aria2.get_downloaded_file_path()
-                if downloaded:
-                    return downloaded
-
-                # aria2 reported completion but no file found
-                aria2_error = "aria2 completed but no file found in work dir"
-                console.print(f"[yellow]{aria2_error}[/yellow]")
+                for attempt_proxy in attempts:
+                    label = "aria2 via proxy" if attempt_proxy else "aria2"
+                    try:
+                        downloaded = await self._aria2_attempt(
+                            aria2, url, attempt_proxy, on_progress
+                        )
+                    except Exception as e:
+                        # Keep the actual aria2 reason (error code + message); the
+                        # console line only reaches journald, so we also stash it
+                        # for the final exception. Never log the proxy credentials.
+                        error = _redact_proxy(str(e) or repr(e), proxy)
+                        console.print(f"[yellow]{label} download failed: {error}[/yellow]")
+                        errors.append(f"{label}: {error}")
+                        continue
+                    if downloaded:
+                        return downloaded
+                    error = "aria2 completed but no file found in work dir"
+                    console.print(f"[yellow]{error}[/yellow]")
+                    errors.append(f"{label}: {error}")
                 aria2_failed = True
         except Exception as e:
-            # Keep the actual aria2 reason (error code + message); the console line
-            # only reaches journald, so we also stash it for the final exception.
-            aria2_error = str(e) or repr(e)
-            console.print(f"[yellow]aria2 RPC download failed: {aria2_error}[/yellow]")
+            # The aria2 daemon itself failed (start/stop)
+            error = _redact_proxy(str(e) or repr(e), proxy)
+            console.print(f"[yellow]aria2 RPC download failed: {error}[/yellow]")
+            errors.append(f"aria2: {error}")
             aria2_failed = True
+        aria2_error = "; ".join(errors)
 
         if not aria2_failed:
             raise Exception("aria2 download did not produce a file")
@@ -249,7 +294,7 @@ class FirmwareDownloader:
             wget_error = result.stderr.strip() or "(no stderr output)"
             raise Exception(
                 "Both aria2 RPC and wget failed. "
-                f"aria2: {aria2_error or '(no error captured)'}; "
+                f"{aria2_error or 'aria2: (no error captured)'}; "
                 f"wget: {wget_error}"
             )
 

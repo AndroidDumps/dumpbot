@@ -229,6 +229,7 @@ class Aria2Manager:
         url: str,
         poll_interval: float = 2.0,
         timeout: float = 1800.0,
+        proxy: str | None = None,
     ) -> AsyncIterator[DownloadProgress]:
         """
         Add a download and yield progress snapshots until completion.
@@ -237,6 +238,8 @@ class Aria2Manager:
             url: URL to download
             poll_interval: Seconds between progress polls
             timeout: Maximum download time in seconds
+            proxy: Optional HTTP(S) proxy for this download. It is passed as a
+                per-download option, so it never appears on a command line.
 
         Yields:
             DownloadProgress snapshots
@@ -250,12 +253,19 @@ class Aria2Manager:
         loop = asyncio.get_running_loop()
 
         # Add the download (add_uris returns a single Download object)
-        download = await loop.run_in_executor(None, self._api.add_uris, [url])
+        options = None
+        if proxy:
+            # allow-overwrite restarts from scratch when an earlier direct try
+            # left a partial file without its .aria2 control file; with the
+            # control file aria2 resumes it.
+            options = {"all-proxy": proxy, "allow-overwrite": "true"}
+        download = await loop.run_in_executor(None, self._api.add_uris, [url], options)
         if not download:
             raise RuntimeError(f"Failed to add download for: {url}")
 
         gid = download.gid
-        console.print(f"[blue]Download added (gid={gid}): {url}[/blue]")
+        via = " via proxy" if proxy else ""
+        console.print(f"[blue]Download added (gid={gid}){via}: {url}[/blue]")
 
         elapsed = 0.0
         try:
