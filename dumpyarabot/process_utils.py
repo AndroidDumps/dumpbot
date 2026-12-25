@@ -453,8 +453,9 @@ async def run_command_with_file_output(
         return result
 
     except asyncio.TimeoutError:
-        # Kill the whole process tree if it's still running
-        if process.returncode is None:
+        # Kill the whole process tree if it's still running. The timeout can
+        # also fire before the process exists (e.g. while spawning it).
+        if process is not None and process.returncode is None:
             _kill_process_tree(process)
             await process.wait()
 

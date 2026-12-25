@@ -6,7 +6,6 @@ from urllib.parse import urlparse
 import httpx
 from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 
-
 HTTP_URL_ADAPTER = TypeAdapter(AnyHttpUrl)
 
 

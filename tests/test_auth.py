@@ -87,3 +87,4 @@ async def test_missing_chat_or_user_is_not_a_verification_failure():
     result = await check_admin_permissions(update, _context(status="creator"))
     assert result.allowed is False
     assert result.verification_failed is False
+

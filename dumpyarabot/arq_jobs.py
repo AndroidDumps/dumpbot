@@ -896,12 +896,24 @@ async def process_firmware_dump(ctx, job_data: Dict[str, Any]) -> Dict[str, Any]
         metadata = job_data.get("metadata") or {}
         progress_history = metadata.get("progress_history") or []
 
+        # An exception raised after a cancel was requested is a cancel, not a
+        # failure: a cooperative checkpoint can trip over a library that the
+        # abort broke on the way out. Only count it when the cancellation is
+        # actually in the exception chain; an unrelated failure (OOM, disk
+        # full) stays a failure.
+        cancellation_in_chain = (
+            isinstance(e, JobCancelledError)
+            or isinstance(e.__cause__, JobCancelledError)
+            or isinstance(e.__context__, JobCancelledError)
+        )
+        cancel_requested = cancellation_in_chain and await _is_job_cancel_requested(job_id)
+
         job_data["metadata"].update({
-            "status": "failed",
+            "status": "cancelled" if cancel_requested else "failed",
             "end_time": datetime.now(timezone.utc).isoformat(),
             "error_context": {
                 "message": _sanitize_text(f"Critical error: {str(e)}"),
-                "current_step": "Critical failure",
+                "current_step": "Cancelled" if cancel_requested else "Critical failure",
                 "last_successful_step": _derive_last_successful_step(progress_history) or "None",
                 "failure_time": datetime.now(timezone.utc).isoformat(),
                 "traceback": _sanitize_traceback(traceback.format_exc())
@@ -910,7 +922,10 @@ async def process_firmware_dump(ctx, job_data: Dict[str, Any]) -> Dict[str, Any]
 
         # Send failure notification for any unhandled exceptions
         try:
-            await _send_failure_notification(job_data, f"Critical error: {str(e)}")
+            if cancel_requested:
+                await _send_cancelled_notification(job_data)
+            else:
+                await _send_failure_notification(job_data, f"Critical error: {str(e)}")
         except Exception as notification_error:
             console.print(f"[red]Failed to send failure notification: {notification_error}[/red]")
 
@@ -1061,3 +1076,22 @@ async def _raise_if_job_cancel_requested(job_id: str) -> None:
 
     if await arq_pool.is_job_cancel_requested(job_id):
         raise JobCancelledError(f"Job {job_id} was cancelled")
+
+
+async def _is_job_cancel_requested(job_id: str) -> bool:
+    """Tell whether a cancel was asked for, without raising.
+
+    Args:
+        job_id: The job.
+
+    Returns:
+        True if someone asked to cancel the job; False on "no" or if the flag
+        could not be read.
+    """
+    from dumpyarabot.arq_config import arq_pool
+
+    try:
+        return await arq_pool.is_job_cancel_requested(job_id)
+    except Exception as e:
+        console.print(f"[yellow]Could not read cancel flag for job {job_id}: {e}[/yellow]")
+        return False
