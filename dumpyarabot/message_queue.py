@@ -151,6 +151,7 @@ class MessageQueue:
         self._bot: Optional[Bot] = None
         self._owns_bot = False
         self._bot_shutdown_tasks: set[asyncio.Task] = set()
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._last_edit_times: Dict[str, datetime] = {}  # Track edit times by message_id
 
     async def _get_redis(self) -> redis.Redis:
@@ -791,7 +792,17 @@ class MessageQueue:
                 if due_messages:
                     delayed_message_json = due_messages[0]
                     if await redis_client.zrem(delayed_key, delayed_message_json):
-                        await self.publish(QueuedMessage.model_validate_json(delayed_message_json))
+                        try:
+                            delayed_message = QueuedMessage.model_validate_json(
+                                delayed_message_json
+                            )
+                        except Exception as e:
+                            console.print(
+                                f"[red]Dropping unparseable delayed message: {e}[/red]",
+                                markup=False,
+                            )
+                        else:
+                            await self.publish(delayed_message)
 
                 # Check each priority queue in order
                 for priority in priorities:
@@ -800,7 +811,14 @@ class MessageQueue:
                     # Try to get a message (non-blocking)
                     message_json = await redis_client.rpop(queue_key)
                     if message_json:
-                        message = QueuedMessage.model_validate_json(message_json)
+                        try:
+                            message = QueuedMessage.model_validate_json(message_json)
+                        except Exception as e:
+                            console.print(
+                                f"[red]Dropping unparseable queued message: {e}[/red]",
+                                markup=False,
+                            )
+                            continue
                         success = await self._process_message(message)
 
                         if success:
@@ -944,9 +962,13 @@ class MessageQueue:
 
                 # Handle auto-delete if specified
                 if message.delete_after:
-                    asyncio.create_task(
-                        self._auto_delete_message(message.chat_id, sent_message.message_id, message.delete_after)
+                    task = asyncio.create_task(
+                        self._auto_delete_message(
+                            message.chat_id, sent_message.message_id, message.delete_after
+                        )
                     )
+                    self._bg_tasks.add(task)
+                    task.add_done_callback(self._bg_tasks.discard)
 
             console.print(f"[green]Successfully processed {message.type.value} message[/green]")
             return True

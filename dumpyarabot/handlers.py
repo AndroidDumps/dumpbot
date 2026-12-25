@@ -1,4 +1,5 @@
 import asyncio
+import re
 import secrets
 from typing import Optional
 
@@ -22,6 +23,10 @@ console = Console()
 INITIAL_MESSAGE_SEND_ATTEMPTS = 3
 # How long to wait between two tries (seconds).
 INITIAL_MESSAGE_RETRY_DELAY = 2.0
+
+# Job ids are ARQ job ids: lowercase hex, 8 to 32 characters. Anything else is
+# not a job we ever created, so it must never reach the queue backend.
+JOB_ID_PATTERN = re.compile(r"^[0-9a-f]{8,32}$")
 
 
 async def _send_initial_message_with_retry(
@@ -310,6 +315,16 @@ async def cancel_dump(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 
     job_id = context.args[0]
     use_privdump = "p" in context.args[1:] if len(context.args) > 1 else False
+
+    if not JOB_ID_PATTERN.fullmatch(job_id):
+        console.print(f"[yellow]Cancel request with malformed job_id: {job_id!r}[/yellow]")
+        await message_queue.send_reply(
+            chat_id=chat.id,
+            text="Job not found",
+            reply_to_message_id=message.message_id,
+            context={"command": "cancel", "error": "invalid_job_id"}
+        )
+        return
 
     console.print("[blue]Cancel request:[/blue]")
     console.print(f"  Job ID: {job_id}")
@@ -622,7 +637,11 @@ async def handle_restart_callback(update: Update, context: ContextTypes.DEFAULT_
 
     if query.data.startswith(CALLBACK_RESTART_CONFIRM):
         # Extract user ID from callback data
-        requesting_user_id = int(query.data.replace(CALLBACK_RESTART_CONFIRM, ""))
+        raw_user_id = query.data.removeprefix(CALLBACK_RESTART_CONFIRM)
+        if not (raw_user_id.isascii() and raw_user_id.isdigit()):
+            await query.answer("Invalid request", show_alert=True)
+            return
+        requesting_user_id = int(raw_user_id)
 
         # Verify the user clicking is the same one who requested
         if user.id != requesting_user_id:
@@ -667,7 +686,11 @@ async def handle_restart_callback(update: Update, context: ContextTypes.DEFAULT_
 
     elif query.data.startswith(CALLBACK_RESTART_CANCEL):
         # Extract user ID from callback data
-        requesting_user_id = int(query.data.replace(CALLBACK_RESTART_CANCEL, ""))
+        raw_user_id = query.data.removeprefix(CALLBACK_RESTART_CANCEL)
+        if not (raw_user_id.isascii() and raw_user_id.isdigit()):
+            await query.answer("Invalid request", show_alert=True)
+            return
+        requesting_user_id = int(raw_user_id)
 
         # Verify the user clicking is the same one who requested
         if user.id != requesting_user_id:

@@ -130,6 +130,19 @@ async def handle_request_message(
         console.print(f"[yellow]Message from non-request chat: {chat.id}[/yellow]")
         return
 
+    # 1b. Requests are only accepted from allowlisted chats, unless the sender
+    # is a sudo user. Without this, any chat the bot is in can queue dumps.
+    if (
+        settings.ALLOWED_CHATS
+        and chat.id not in settings.ALLOWED_CHATS
+        and user.id not in settings.SUDO_USERS
+    ):
+        console.print(
+            f"[yellow]Rejected request from unauthorized chat {chat.id} "
+            f"(user {user.id})[/yellow]"
+        )
+        return
+
     # 2. Parse message for "#request <URL>" pattern (flexible format)
     # Supports: "#requesthttps://...", "#request https://...", "#request please https://...", etc.
     # DOTALL flag allows . to match newlines for multi-line messages

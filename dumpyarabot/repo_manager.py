@@ -946,7 +946,11 @@ class RepoManager:
         Returns:
             True if whitelisted; False otherwise or if the whitelist is unreadable.
         """
-        whitelist_file = Path.home() / "dumpbot" / "whitelist.txt"
+        whitelist_file = (
+            Path(settings.WHITELIST_FILE)
+            if settings.WHITELIST_FILE
+            else Path(__file__).resolve().parent.parent / "whitelist.txt"
+        )
 
         if not whitelist_file.exists():
             console.print("[yellow]Whitelist file not found[/yellow]")

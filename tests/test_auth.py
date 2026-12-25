@@ -87,3 +87,23 @@ async def test_missing_chat_or_user_is_not_a_verification_failure():
     result = await check_admin_permissions(update, _context(status="creator"))
     assert result.allowed is False
     assert result.verification_failed is False
+
+
+async def test_restart_confirm_with_garbage_user_id_is_rejected():
+    """Callback data that is not a user id is answered, never parsed."""
+    from dumpyarabot.handlers import handle_restart_callback
+
+    query = MagicMock()
+    query.data = "restart_confirm_x"
+    query.answer = AsyncMock()
+    query.edit_message_text = AsyncMock()
+    update = SimpleNamespace(
+        callback_query=query,
+        effective_user=SimpleNamespace(id=42),
+        effective_chat=SimpleNamespace(id=CHAT_ID),
+    )
+
+    await handle_restart_callback(update, _context(status="creator"))
+
+    query.answer.assert_awaited_with("Invalid request", show_alert=True)
+    query.edit_message_text.assert_not_awaited()

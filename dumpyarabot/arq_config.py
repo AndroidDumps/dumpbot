@@ -36,6 +36,15 @@ from dumpyarabot.schemas import JobCancelResult
 
 console = Console()
 
+# Job ids we hand out are lowercase hex, 8 to 32 characters. A value outside
+# that shape is not one of our jobs and is rejected before it reaches Redis.
+_JOB_ID_PATTERN = re.compile(r"^[0-9a-f]{8,32}$")
+
+
+def _validate_job_id(job_id: str) -> bool:
+    """Whether a job id has the shape of a job id this bot issued."""
+    return isinstance(job_id, str) and bool(_JOB_ID_PATTERN.fullmatch(job_id))
+
 
 def get_redis_settings():
     """Parse Redis URL and return connection settings."""
@@ -140,6 +149,9 @@ class ARQPool:
 
     async def get_job_status(self, job_id: str) -> Optional[dict]:
         """Get job status from ARQ."""
+        if not _validate_job_id(job_id):
+            return None
+
         pool = await self.get_pool()
 
         try:
@@ -318,6 +330,9 @@ class ARQPool:
         stopped within CANCEL_ABORT_WAIT_S, the reply says the cancel is in
         progress and a background task escalates to force-kill later.
         """
+        if not _validate_job_id(job_id):
+            return JobCancelResult.NOT_FOUND
+
         pool = await self.get_pool()
 
         try:
@@ -647,7 +662,11 @@ class ARQPool:
             )
             return
 
-        os.killpg(os.getpgid(pid), _signal.SIGTERM)
+        try:
+            os.killpg(os.getpgid(pid), _signal.SIGTERM)
+        except (ProcessLookupError, PermissionError, OSError) as e:
+            # The PID is already gone or belongs to someone else now.
+            console.print(f"[yellow]Could not terminate process tree {pid}: {e}[/yellow]")
 
     async def clear_queued_jobs(self, requested_by: Optional[str] = None) -> list:
         """Atomically remove the jobs that wait in the queue.
