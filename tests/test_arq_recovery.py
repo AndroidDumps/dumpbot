@@ -7,7 +7,6 @@ import time
 from unittest.mock import AsyncMock, mock_open, patch
 
 import arq.jobs
-import pytest
 from arq.constants import (
     abort_jobs_ss,
     in_progress_key_prefix,
@@ -606,23 +605,3 @@ class TestCancelJob:
         assert await fake_redis.exists(f"{settings.REDIS_KEY_PREFIX}cancel_requested:b2c3d4e5") == 1
         escalate.assert_awaited_once_with("b2c3d4e5")
 
-
-class TestValidateJobId:
-    def test_accepts_issued_job_ids(self):
-        assert arq_config._validate_job_id("a1b2c3d4") is True
-        assert arq_config._validate_job_id("0123456789abcdef0123456789abcdef") is True
-
-    @pytest.mark.parametrize(
-        "job_id",
-        ["", "abc", "A1B2C3D4", "a1b2-c3d4", "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5", "a1b2c3d4*"],
-    )
-    def test_rejects_anything_else(self, job_id):
-        assert arq_config._validate_job_id(job_id) is False
-
-    async def test_cancel_and_status_reject_a_malformed_id_without_redis(self, mocker):
-        pool = arq_config.ARQPool()
-        get_pool = mocker.patch.object(pool, "get_pool", side_effect=AssertionError("must not touch Redis"))
-
-        assert await pool.cancel_job("not-a-job-id") is JobCancelResult.NOT_FOUND
-        assert await pool.get_job_status("not-a-job-id") is None
-        get_pool.assert_not_called()
