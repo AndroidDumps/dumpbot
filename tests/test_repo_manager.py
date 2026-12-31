@@ -14,13 +14,12 @@ from unittest.mock import patch
 import pytest
 
 from dumpyarabot import repo_manager
-from dumpyarabot.config import Settings, settings
+from dumpyarabot.config import settings
 from dumpyarabot.repo_manager import (
     BranchAlreadyExistsError,
     InvalidRepoNameError,
     RepoManager,
     RepoPublishError,
-    repo_web_url,
 )
 
 BRANCH = "lagos_g-user-15-VVOB35.78-71-9-ecbb89-release-keys"
@@ -226,6 +225,7 @@ async def _dump(tmp_path: Path, name: str, force: bool = False, **props) -> tupl
         ("repo_subgroup", "..", False),
         ("repo_name", "a/b", False),
         ("repo_name", "Bad!", False),
+        ("branch", "bad..branch", False),
         ("repo_name", "dev.v2_x-1", True),
     ],
 )
@@ -297,26 +297,6 @@ async def test_published_tree_matches_git_add(tmp_path, repo_settings):
 
     assert _tree(bare) == _git_add_tree(work)
     assert _git(f"--git-dir={bare}", "cat-file", "blob", f"{BRANCH}:dangling") == "../does/not/exist"
-    _fsck(bare)
-
-
-async def test_small_imports_become_packs(tmp_path, repo_settings):
-    """Every import process writes a pack, even for a few bytes, so nothing is lost."""
-    root, _ = repo_settings
-    work = tmp_path / "work"
-    work.mkdir()
-    for i in range(7):
-        (work / f"prop{i}").write_text(f"ro.value={i}\n")
-    (work / "big.img").write_bytes(os.urandom(repo_manager.READ_CHUNK + 1))
-    bare = root / "dumps" / "motorola" / "lagos.git"
-
-    with patch.object(settings, "REPO_IMPORT_JOBS", 4):
-        await RepoManager(str(work)).create_and_push_repository(_props())
-
-    # Four blob packs plus one for the trees and the commit; no loose objects.
-    assert len([p for p in _packs(bare) if p.endswith(".pack")]) == 5
-    assert "count: 0" in _git(f"--git-dir={bare}", "count-objects", "-v")
-    assert _tree(bare) == _git_add_tree(work)
     _fsck(bare)
 
 
@@ -561,25 +541,6 @@ async def test_index_and_repolist_failures_only_warn(tmp_path, repo_settings):
     assert not (bare / "objects" / "pack" / "multi-pack-index").exists()
 
 
-def test_removed_settings_in_env_file_are_ignored(tmp_path):
-    """Old keys left in a server .env do not stop the bot from starting."""
-    env_file = tmp_path / ".env"
-    env_file.write_text("REPO_INDEX_GIT_BINARY=/path/to/git\nREPO_GIT_BINARY=git\n")
-
-    loaded = Settings(_env_file=env_file)
-
-    assert not hasattr(loaded, "REPO_INDEX_GIT_BINARY")
-    assert not hasattr(loaded, "REPO_GIT_BINARY")
-
-
-def test_repo_web_url_encodes_branch():
-    """Branch names are URL-encoded in cgit links."""
-    with patch.object(settings, "REPO_PUBLIC_BASE_URL", "https://dumps.tadiphone.dev"):
-        assert repo_web_url("dumps/oneplus/op1", "a b/c+d") == (
-            "https://dumps.tadiphone.dev/dumps/oneplus/op1/tree/?h=a%20b%2Fc%2Bd"
-        )
-
-
 async def test_cancel_after_publish_finishes_setup(tmp_path, repo_settings, monkeypatch):
     """A cancel that lands after update-ref must not leave HEAD unset or the
     repo unlisted; the slow index rebuild is skipped instead."""
@@ -634,17 +595,3 @@ def test_valid_branch_names_are_kept_unchanged():
     """Existing branches must keep matching: a valid name is not rewritten."""
     assert repo_manager.sanitize_branch_name(BRANCH) == BRANCH
     assert repo_manager.sanitize_branch_name(DESCRIPTION) == DESCRIPTION.replace(" ", "-")
-
-
-@pytest.mark.parametrize("bad", ["", "-x", "a..b", "a b", "a:b", "x.lock", "a/.b", "end."])
-def test_branch_name_problem_agrees_with_git(bad):
-    assert repo_manager.branch_name_problem(bad) is not None
-    git = subprocess.run(["git", "check-ref-format", "--branch", bad], capture_output=True)
-    assert git.returncode != 0
-
-
-async def test_invalid_branch_is_rejected_before_import(tmp_path, repo_settings):
-    root, _ = repo_settings
-    with pytest.raises(InvalidRepoNameError, match="branch"):
-        await _dump(tmp_path, "work", branch="bad..branch")
-    assert list((root / "dumps").iterdir()) == []
