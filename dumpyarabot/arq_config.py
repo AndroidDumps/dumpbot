@@ -647,11 +647,7 @@ class ARQPool:
             )
             return
 
-        try:
-            os.killpg(os.getpgid(pid), _signal.SIGTERM)
-        except (ProcessLookupError, PermissionError, OSError) as e:
-            # The PID is already gone or belongs to someone else now.
-            console.print(f"[yellow]Could not terminate process tree {pid}: {e}[/yellow]")
+        os.killpg(os.getpgid(pid), _signal.SIGTERM)
 
     async def clear_queued_jobs(self, requested_by: Optional[str] = None) -> list:
         """Atomically remove the jobs that wait in the queue.

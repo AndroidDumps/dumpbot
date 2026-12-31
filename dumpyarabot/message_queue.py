@@ -798,7 +798,8 @@ class MessageQueue:
                             )
                         except Exception as e:
                             console.print(
-                                f"[red]Dropping unparseable delayed message: {e}[/red]",
+                                f"Dropping unparseable delayed message: {e}",
+                                style="red",
                                 markup=False,
                             )
                         else:
@@ -815,7 +816,8 @@ class MessageQueue:
                             message = QueuedMessage.model_validate_json(message_json)
                         except Exception as e:
                             console.print(
-                                f"[red]Dropping unparseable queued message: {e}[/red]",
+                                f"Dropping unparseable queued message: {e}",
+                                style="red",
                                 markup=False,
                             )
                             continue
