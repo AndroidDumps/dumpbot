@@ -241,6 +241,11 @@ ENABLE_DEVICE_TREE_GEN=true
 /cancel jenkins_123  # Cancel Jenkins job (fallback)
 ```
 
+#### Retry a Job
+```bash
+/retry abc123def     # Queue a failed or cancelled job again, same URL and options
+```
+
 #### Check Status
 ```bash
 /status              # Queue overview

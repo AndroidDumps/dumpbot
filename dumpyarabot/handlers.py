@@ -12,7 +12,7 @@ from dumpyarabot.utils import escape_markdown
 from dumpyarabot.config import settings
 from dumpyarabot.auth import VERIFICATION_FAILED_MESSAGE, check_admin_permissions
 from dumpyarabot.message_queue import message_queue
-from dumpyarabot.message_formatting import generate_progress_bar
+from dumpyarabot.message_formatting import format_queued_message
 from dumpyarabot.schemas import JobCancelResult
 
 console = Console()
@@ -66,6 +66,60 @@ async def _send_initial_message_with_retry(
         f"{INITIAL_MESSAGE_SEND_ATTEMPTS} attempts: {last_error}[/red]"
     )
     return None
+
+
+async def _queue_dump(dump_args: schemas.DumpArguments, chat_id: int, user_id: int) -> str:
+    """Send the first status message and queue the dump job.
+
+    Args:
+        dump_args: The dump options. The status message replies to
+            ``dump_args.initial_message_id``, if set.
+        chat_id: The chat that gets the status message.
+        user_id: The Telegram user who asked for the dump.
+
+    Returns:
+        The ID of the queued job.
+    """
+    job = schemas.DumpJob(job_id=secrets.token_hex(8), dump_args=dump_args)
+    url = str(dump_args.url)
+
+    console.print(f"[blue]Queueing dump job {job.job_id}...[/blue]")
+
+    # Send the first status message directly to get the real Telegram
+    # message ID. Retry after a network error. A slow proxy can make this
+    # send time out even when the message arrives.
+    initial_text = format_queued_message(url, dump_args, job.job_id)
+    initial_message = await _send_initial_message_with_retry(
+        chat_id=chat_id,
+        text=initial_text,
+        reply_to_message_id=dump_args.initial_message_id,
+    )
+
+    # Keep the message ID when the send works. When every try fails, queue
+    # the job anyway. Do not lose the dump. The worker makes the status
+    # message when it starts the job. Keep the chat ID so the worker knows
+    # where to send that message.
+    initial_message_id = initial_message.message_id if initial_message else None
+    if initial_message is None:
+        console.print(
+            f"[yellow]Queueing dump job {job.job_id} without a status message. "
+            f"The worker will create one.[/yellow]"
+        )
+    job.initial_message_id = initial_message_id
+    job.initial_chat_id = chat_id
+
+    enhanced_job_data = job.model_dump()
+    # Store initial text so the worker can re-edit it during Telegram context verification
+    enhanced_job_data["_queued_text"] = initial_text
+    enhanced_job_data["metadata"] = {
+        "telegram_context": {
+            "chat_id": chat_id,
+            "message_id": initial_message_id,
+            "user_id": user_id,
+            "url": url,
+        }
+    }
+    return await message_queue.queue_dump_job_with_metadata(enhanced_job_data)
 
 
 async def dump(
@@ -156,77 +210,9 @@ async def dump(
             )
             return
 
-        # Create dump job
-        job = schemas.DumpJob(
-            job_id=secrets.token_hex(8),
-            dump_args=dump_args,
+        job_id = await _queue_dump(
+            dump_args, chat.id, message.from_user.id if message.from_user else 0
         )
-
-        console.print(f"[blue]Queueing dump job {job.job_id}...[/blue]")
-
-        # Send initial progress message directly (bypassing queue) to get real message ID
-        if use_privdump:
-            initial_text = " *Private Dump Job Queued*\n\n"
-        else:
-            initial_text = f" *Firmware Dump Queued*\n\n *URL:* `{url}`\n"
-
-        initial_text += f"*Job ID:* `{job.job_id}`\n"
-
-        # Format options
-        options_list = []
-        if use_alt_dumper:
-            options_list.append("Alt Dumper")
-        if force:
-            options_list.append("Force")
-        if use_privdump:
-            options_list.append("Private")
-        if options_list:
-            initial_text += f" *Options:* {', '.join(options_list)}\n"
-
-        initial_text += f"\n{generate_progress_bar(None)}\n"
-        initial_text += " Queued for processing...\n\n"
-        initial_text += "*Elapsed:* 0s\n"
-        initial_text += " *Worker:* Waiting for assignment...\n"
-
-        # Send the first status message directly to get the real Telegram
-        # message ID. Retry after a network error. A slow proxy can make this
-        # send time out even when the message arrives.
-        initial_message = await _send_initial_message_with_retry(
-            chat_id=chat.id,
-            text=initial_text,
-            reply_to_message_id=None if use_privdump else message.message_id,
-        )
-
-        # Keep the message ID when the send works. When every try fails, queue
-        # the job anyway. Do not lose the dump. The worker makes the status
-        # message when it starts the job. Keep the chat ID so the worker knows
-        # where to send that message.
-        initial_message_id = initial_message.message_id if initial_message else None
-        if initial_message is None:
-            console.print(
-                f"[yellow]Queueing dump job {job.job_id} without a status message. "
-                f"The worker will create one.[/yellow]"
-            )
-
-        # Store the message ID in the job. It is None when the send failed.
-        job.initial_message_id = initial_message_id
-        job.initial_chat_id = chat.id
-
-        # Create enhanced job data with metadata structure
-        enhanced_job_data = job.model_dump()
-        # Store initial text so the worker can re-edit it during Telegram context verification
-        enhanced_job_data["_queued_text"] = initial_text
-        enhanced_job_data["metadata"] = {
-            "telegram_context": {
-                "chat_id": chat.id,
-                "message_id": initial_message_id,
-                "user_id": message.from_user.id if message.from_user else 0,
-                "url": normalized_url
-            }
-        }
-
-        # Queue the job with enhanced data
-        job_id = await message_queue.queue_dump_job_with_metadata(enhanced_job_data)
 
         console.print(f"[green]Dump job {job_id} queued with enhanced metadata[/green]")
 
@@ -255,6 +241,92 @@ async def dump(
             reply_to_message_id=None if use_privdump else message.message_id,
             context={"command": "dump", "url": url, "error": "unexpected_error"}
         )
+
+
+async def retry_dump(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handler for the /retry command: queue a failed or cancelled dump again.
+
+    The new job keeps the URL and the options of the old one.
+    """
+    chat: Optional[Chat] = update.effective_chat
+    message: Optional[Message] = update.effective_message
+
+    if not chat or not message:
+        console.print("[red]Chat or message object is None[/red]")
+        return
+
+    # Ensure it can only be used in the correct group
+    if chat.id not in settings.ALLOWED_CHATS:
+        return
+
+    if context.args:
+        user_id = message.from_user.id if message.from_user else 0
+        text = await _retry_job(context.args[0], chat.id, message.message_id, user_id)
+    else:
+        text = " *Usage:* `/retry <job_id>`"
+
+    if text:
+        await message_queue.send_reply(
+            chat_id=chat.id,
+            text=text,
+            reply_to_message_id=message.message_id,
+            context={"command": "retry"},
+        )
+
+
+async def _retry_job(job_id: str, chat_id: int, message_id: int, user_id: int) -> Optional[str]:
+    """Queue the dump of a finished job again.
+
+    Args:
+        job_id: The job that failed or was cancelled.
+        chat_id: The chat of the /retry command.
+        message_id: The message of the /retry command.
+        user_id: The user who sent it.
+
+    Returns:
+        The reason why nothing was queued, or None when the dump is queued.
+    """
+    from dumpyarabot.arq_config import arq_pool
+
+    shown_id = escape_markdown(job_id)
+    old_job = await arq_pool.get_job_status(job_id)
+    if not old_job or not old_job["job_data"]:
+        return (
+            f" *Job not found:* `{shown_id}`\n\n"
+            "Finished jobs are kept for 3 days, or until a full restart. Use /dump with the URL instead."
+        )
+    if old_job["status"] not in ("failed", "cancelled"):
+        return (
+            f" *Cannot retry* `{shown_id}`\n\nIts status is {escape_markdown(old_job['status'])}. "
+            "Only a failed or cancelled job can be retried."
+        )
+
+    result = old_job["result"]
+    if isinstance(result, dict) and result.get("error_type") == "branch_already_exists":
+        return (
+            f" *Already dumped*\n\n{escape_markdown(result['repository_url'])}\n\n"
+            "Use /dump with the `f` option to dump it again."
+        )
+
+    try:
+        old_args = schemas.DumpArguments(**old_job["job_data"]["dump_args"])
+        active_job_id = await arq_pool.find_active_job_for_url(str(old_args.url))
+        if active_job_id:
+            return f" *Already in progress* as job `{escape_markdown(active_job_id)}`"
+
+        # A moderated request becomes a direct dump of this chat: its status
+        # message replies to /retry, not to the original request.
+        dump_args = old_args.model_copy(
+            update={"initial_message_id": message_id, "initial_chat_id": chat_id}
+        )
+        new_job_id = await _queue_dump(dump_args, chat_id, user_id)
+    except Exception as e:
+        console.print(f"[red]Could not retry job {job_id}: {e}[/red]")
+        console.print_exception()
+        return f" *Could not retry* `{shown_id}`\n\n{escape_markdown(str(e))}"
+
+    console.print(f"[green]Job {job_id} queued again as {new_job_id}[/green]")
+    return None
 
 
 async def cancel_dump(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -458,6 +530,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     help_text += "• `/dump https://example.com/firmware.zip` - Basic dump\n"
     help_text += "• `/dump https://example.com/firmware.zip af` - Alt dumper + force\n"
     help_text += "• `/dump https://example.com/firmware.zip p` - Private dump\n"
+    help_text += "• `/retry <job_id>` - Dump a failed or cancelled job again\n"
     help_text += "\n*Option Flags:*\n"
     help_text += "• `a` - Use alternative dumper for rare firmware types unsupported by primary dumper\n"
     help_text += "• `f` - Force re-dump (skip existing dump/branch check)\n"

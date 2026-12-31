@@ -115,6 +115,14 @@ Cancel an active dump job.
 Example:
 - `/cancel 123`
 
+### `/retry [job_id]`
+
+Queue a failed or cancelled dump again, with the same URL and options.
+The bot remembers finished jobs for 3 days, or until Redis restarts.
+
+Example:
+- `/retry 0123456789abcdef`
+
 ### `/status`
 
 Show queue or job status.

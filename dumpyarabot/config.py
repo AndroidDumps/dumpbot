@@ -140,6 +140,7 @@ USER_COMMANDS = [
 
 INTERNAL_COMMANDS = [
     ("cancel", "Cancel a running dump job"),
+    ("retry", "Queue a failed or cancelled dump job again"),
     ("accept", "Accept a pending dump request"),
     ("reject", "Reject a pending dump request"),
     ("mockup", "Test the moderated request flow"),
