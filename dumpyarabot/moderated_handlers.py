@@ -13,7 +13,7 @@ from dumpyarabot.config import (CALLBACK_ACCEPT, CALLBACK_CANCEL_REQUEST,
                                 CALLBACK_REJECT, CALLBACK_SUBMIT_ACCEPTANCE,
                                 CALLBACK_TOGGLE_ALT, CALLBACK_TOGGLE_FORCE,
                                 CALLBACK_TOGGLE_PRIVDUMP, settings)
-from dumpyarabot.message_formatting import generate_progress_bar
+from dumpyarabot.message_formatting import format_queued_message
 from dumpyarabot.message_queue import message_queue
 from dumpyarabot.storage import ReviewStorage
 from dumpyarabot.ui import (ACCEPTANCE_TEMPLATE, REJECTION_TEMPLATE, REVIEW_TEMPLATE, SUBMISSION_TEMPLATE,
@@ -72,7 +72,7 @@ async def _create_status_message(
 ) -> tuple[int, int, str]:
     """Create the bot-owned status message that later worker updates will edit."""
     primary_allowed_chat = settings.ALLOWED_CHATS[0] if settings.ALLOWED_CHATS else pending_review.review_chat_id
-    initial_text = _build_status_message_text(pending_review.url, dump_args, job_id)
+    initial_text = format_queued_message(pending_review.url, dump_args, job_id)
 
     status_message = await context.bot.send_message(
         chat_id=primary_allowed_chat,
@@ -85,32 +85,6 @@ async def _create_status_message(
         ),
     )
     return status_message.message_id, primary_allowed_chat, initial_text
-
-
-def _build_status_message_text(url: str, dump_args: schemas.DumpArguments, job_id: str) -> str:
-    """Build the initial worker status message text."""
-    if dump_args.use_privdump:
-        initial_text = " *Private Dump Job Queued*\n\n"
-    else:
-        initial_text = f" *Firmware Dump Queued*\n\n *URL:* `{url}`\n"
-
-    initial_text += f"*Job ID:* `{job_id}`\n"
-
-    options_list = []
-    if dump_args.use_alt_dumper:
-        options_list.append("Alt Dumper")
-    if dump_args.force:
-        options_list.append("Force")
-    if dump_args.use_privdump:
-        options_list.append("Private")
-    if options_list:
-        initial_text += f" *Options:* {', '.join(options_list)}\n"
-
-    initial_text += f"\n{generate_progress_bar(None)}\n"
-    initial_text += " Queued for processing...\n\n"
-    initial_text += "*Elapsed:* 0s\n"
-    initial_text += " *Worker:* Waiting for assignment...\n"
-    return initial_text
 
 
 async def handle_request_message(

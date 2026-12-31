@@ -9,7 +9,8 @@ which keeps the firmware worker out of `systemd-oomd`'s PSI kill path (see
 ## Layout
 
 - `dumpyarabot-redis.service` — runs `redis-server /home/dumpbot/dumpbot/redis.conf`
-  on port 34790, loopback-only, persisting RDB to `/home/dumpbot/dumpbot-redis`.
+  on port 34790, loopback-only. It keeps data in memory only: a restart drops
+  the queue and the finished jobs.
 - `dumpyarabot-bot.service` — runs `python -m dumpyarabot` (the Telegram bot).
 - `dumpyarabot-worker@.service` — templated unit; `run_arq_worker.py worker_%i`
   (the ARQ job worker). `setup.sh` enables instances `@1` and `@2` by default.

@@ -9,6 +9,7 @@ from dumpyarabot.utils import escape_markdown
 
 if TYPE_CHECKING:
     from dumpyarabot.aria2_manager import DownloadProgress
+    from dumpyarabot.schemas import DumpArguments
 
 
 async def get_arq_start_time(arq_job_id: str) -> Optional[str]:
@@ -248,6 +249,41 @@ def format_dump_options(dump_args: Dict[str, Any], add_blacklist: bool = False) 
         options.append("Private")
 
     return options
+
+
+def format_queued_message(url: str, dump_args: DumpArguments, job_id: str) -> str:
+    """Build the first status message of a queued dump job.
+
+    Args:
+        url: The firmware URL to show. A private dump does not show it.
+        dump_args: The dump options.
+        job_id: The job ID.
+
+    Returns:
+        The message text.
+    """
+    if dump_args.use_privdump:
+        initial_text = " *Private Dump Job Queued*\n\n"
+    else:
+        initial_text = f" *Firmware Dump Queued*\n\n *URL:* `{url}`\n"
+
+    initial_text += f"*Job ID:* `{job_id}`\n"
+
+    options_list = []
+    if dump_args.use_alt_dumper:
+        options_list.append("Alt Dumper")
+    if dump_args.force:
+        options_list.append("Force")
+    if dump_args.use_privdump:
+        options_list.append("Private")
+    if options_list:
+        initial_text += f" *Options:* {', '.join(options_list)}\n"
+
+    initial_text += f"\n{generate_progress_bar(None)}\n"
+    initial_text += " Queued for processing...\n\n"
+    initial_text += "*Elapsed:* 0s\n"
+    initial_text += " *Worker:* Waiting for assignment...\n"
+    return initial_text
 
 
 async def format_comprehensive_progress_message(
