@@ -38,6 +38,9 @@ console = Console()
 # the worker on it without counting it as a failure.
 DRAIN_EXIT_CODE = 75
 
+# How long to wait for the poll loop to stop before cancelling it again.
+CANCEL_RETRY_S = 1.0
+
 
 class ARQWorkerManager:
     """Manages ARQ worker lifecycle with graceful shutdown."""
@@ -105,11 +108,7 @@ class ARQWorkerManager:
 
             if shutdown_task in done and worker_task not in done:
                 console.print(f"[yellow]Shutdown event received, stopping worker {self.worker_name}...[/yellow]")
-                worker_task.cancel()
-                try:
-                    await worker_task
-                except asyncio.CancelledError:
-                    pass
+                await self._stop_worker_task(worker_task)
 
             for task in pending:
                 task.cancel()
@@ -121,6 +120,23 @@ class ARQWorkerManager:
         except Exception as e:
             console.print(f"[red]Error starting worker {self.worker_name}: {e}[/red]")
             raise
+
+    async def _stop_worker_task(self, worker_task: asyncio.Task) -> None:
+        """Cancel arq's poll loop, again and again until it stops.
+
+        One cancel is not enough on Python 3.10. Before each command redis-py
+        polls the socket under ``async_timeout(0)``, which turns a cancel that
+        lands in that window into its own TimeoutError. The cancel is lost and
+        arq keeps polling, so the worker would never exit.
+        """
+        self.worker.allow_pick_jobs = False
+        while not worker_task.done():
+            worker_task.cancel()
+            await asyncio.wait({worker_task}, timeout=CANCEL_RETRY_S)
+        try:
+            await worker_task
+        except asyncio.CancelledError:
+            pass
 
     def _setup_signal_handlers(self):
         """Set up signal handlers for graceful shutdown."""
