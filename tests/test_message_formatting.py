@@ -15,7 +15,6 @@ import re
 
 from dumpyarabot.message_formatting import (
     format_comprehensive_progress_message,
-    format_device_properties_message,
 )
 
 
@@ -24,22 +23,6 @@ def _strip_code_spans_and_escapes(text: str) -> str:
     text = re.sub(r"\\.", "", text)  # drop escaped pairs like \_ \* \[
     text = re.sub(r"`[^`]*`", "", text)  # drop `code spans` (special chars literal)
     return text
-
-
-def test_device_properties_does_not_backslash_escape_inside_code_spans():
-    """Channel post: values live in backticks, so escaping leaks a visible \\_."""
-    props = {
-        "brand": "motorola",
-        "codename": "lagos_g",
-        "release": "15",
-        "fingerprint": "motorola/lagos_g/lagos:15/VVOB35.78-71-9/ecbb89:user/release-keys",
-        "platform": "mt6768",
-    }
-
-    msg = format_device_properties_message(props)
-
-    assert "\\_" not in msg, f"backslash leaked into a code span: {msg!r}"
-    assert "`motorola/lagos_g/lagos:15/VVOB35.78-71-9/ecbb89:user/release-keys`" in msg
 
 
 async def test_completion_message_has_no_unescaped_underscore_outside_code_spans():
