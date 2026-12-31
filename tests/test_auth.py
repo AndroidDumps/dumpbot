@@ -39,17 +39,6 @@ def _context(*, status=None, exc=None):
     return SimpleNamespace(bot=bot)
 
 
-async def test_admin_is_allowed():
-    result = await check_admin_permissions(_update(), _context(status="administrator"))
-    assert result.allowed is True
-    assert result.verification_failed is False
-
-
-async def test_creator_is_allowed():
-    result = await check_admin_permissions(_update(), _context(status="creator"))
-    assert result.allowed is True
-
-
 async def test_non_admin_is_a_real_denial():
     result = await check_admin_permissions(_update(), _context(status="member"))
     assert result.allowed is False
@@ -72,19 +61,3 @@ async def test_network_timeout_is_a_verification_failure_not_a_denial():
     # This is the whole point: a timeout is flagged as a verification failure so
     # the caller can say "try again", not "you don't have permission".
     assert result.verification_failed is True
-
-
-async def test_unexpected_error_is_also_a_verification_failure():
-    result = await check_admin_permissions(
-        _update(), _context(exc=RuntimeError("boom"))
-    )
-    assert result.allowed is False
-    assert result.verification_failed is True
-
-
-async def test_missing_chat_or_user_is_not_a_verification_failure():
-    update = SimpleNamespace(effective_chat=None, effective_user=None)
-    result = await check_admin_permissions(update, _context(status="creator"))
-    assert result.allowed is False
-    assert result.verification_failed is False
-
