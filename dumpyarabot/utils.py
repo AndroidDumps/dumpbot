@@ -11,6 +11,10 @@ from dumpyarabot.config import settings
 
 console = Console()
 
+# Legacy Markdown only uses these 4 special characters, plus the backslash
+# that escapes them.
+_MARKDOWN_TRANS = str.maketrans({"\\": "\\\\", "*": "\\*", "_": "\\_", "`": "\\`", "[": "\\["})
+
 
 async def retry_http_request(
     method: str,
@@ -69,12 +73,7 @@ def escape_markdown(text: str) -> str:
     if not text:
         return text
 
-    # Legacy Markdown only uses these 4 special characters
-    return (text.replace("\\", "\\\\")  # Backslash first
-            .replace("*", "\\*")
-            .replace("_", "\\_")
-            .replace("`", "\\`")
-            .replace("[", "\\["))
+    return text.translate(_MARKDOWN_TRANS)
 
 
 def generate_request_id() -> str:

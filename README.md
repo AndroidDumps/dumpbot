@@ -60,7 +60,9 @@ failure), same as before.
 **Out of scope for `WORK_DIR_BASE`** — these paths are *not* moved:
 
 - `~/Firmware_extractor` — alt-dumper clone in `$HOME`.
-- `~/dumpbot/whitelist.txt` — read-only whitelist.
+- the whitelist in `whitelist.txt` (read-only). Point `WHITELIST_FILE` at
+  another path to keep it outside the checkout; it defaults to
+  `<repo>/whitelist.txt`.
 - `uvx` cache — governed by `uv` / `XDG_CACHE_HOME`.
 - The systemd `WorkingDirectory` — process CWD only, not dump payloads.
 - `extract_and_push.sh` — not on the ARQ job path; uses CWD when run standalone.

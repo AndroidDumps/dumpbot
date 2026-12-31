@@ -2,10 +2,8 @@
 
 set -ex
 
-# If argument was given then lint only that file, else lint entire dumpyarabot
-if [[ -z "$path" ]]; then
-    path="dumpyarabot"
-fi
+# If an argument or $path was given then lint only that file, else lint entire dumpyarabot
+path="${1:-${path:-dumpyarabot}}"
 
 # Lint
 mypy $path

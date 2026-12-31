@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     # when the direct download fails. Set it only in the deployment's .env.
     DOWNLOAD_PROXY: Optional[str] = None
 
+    # Hosts whose firmware URLs may be credited in channel posts. Leave unset
+    # to read the whitelist.txt in the checkout.
+    WHITELIST_FILE: Optional[str] = None
+
     # Telegram formatting configuration
     DEFAULT_PARSE_MODE: str = "Markdown"
     TELEGRAM_TEXT_READ_TIMEOUT: float = 60.0

@@ -7,7 +7,6 @@ import time
 from unittest.mock import AsyncMock, mock_open, patch
 
 import arq.jobs
-import pytest
 from arq.constants import (
     abort_jobs_ss,
     in_progress_key_prefix,
@@ -576,15 +575,15 @@ class TestCancelJob:
         notify = AsyncMock()
         mocker.patch("dumpyarabot.arq_jobs._send_dequeued_notification", notify)
         abort = mocker.patch("arq.jobs.Job.abort", AsyncMock())
-        await self._seed_queued(fake_redis, "queued1")
+        await self._seed_queued(fake_redis, "a1b2c3d4")
 
-        result = await pool.cancel_job("queued1", requested_by="@admin")
+        result = await pool.cancel_job("a1b2c3d4", requested_by="@admin")
 
         assert result == JobCancelResult.CANCELLED
         abort.assert_not_awaited()
-        assert await fake_redis.zscore(arq_config.WorkerSettings.queue_name, "queued1") is None
-        assert await fake_redis.exists(f"{job_key_prefix}queued1") == 0
-        assert await fake_redis.exists(f"{settings.REDIS_KEY_PREFIX}cancel_requested:queued1") == 0
+        assert await fake_redis.zscore(arq_config.WorkerSettings.queue_name, "a1b2c3d4") is None
+        assert await fake_redis.exists(f"{job_key_prefix}a1b2c3d4") == 0
+        assert await fake_redis.exists(f"{settings.REDIS_KEY_PREFIX}cancel_requested:a1b2c3d4") == 0
         notify.assert_awaited_once()
         assert notify.await_args.args[1] == "@admin"
 
@@ -593,15 +592,16 @@ class TestCancelJob:
         mocker.patch.object(pool, "get_pool", AsyncMock(return_value=fake_redis))
         abort = mocker.patch("arq.jobs.Job.abort", AsyncMock(side_effect=asyncio.TimeoutError))
         escalate = mocker.patch.object(pool, "_escalate_cancel", AsyncMock())
-        await self._seed_queued(fake_redis, "running1")
-        await fake_redis.set(f"{in_progress_key_prefix}running1", b"1")
+        await self._seed_queued(fake_redis, "b2c3d4e5")
+        await fake_redis.set(f"{in_progress_key_prefix}b2c3d4e5", b"1")
 
-        result = await pool.cancel_job("running1", requested_by="@admin")
+        result = await pool.cancel_job("b2c3d4e5", requested_by="@admin")
         await asyncio.sleep(0)
 
         assert result == JobCancelResult.CANCELLING
         assert abort.await_args.kwargs["timeout"] == arq_config.CANCEL_ABORT_WAIT_S
         # The running job keeps its queue entry; the worker owns it.
-        assert await fake_redis.zscore(arq_config.WorkerSettings.queue_name, "running1") is not None
-        assert await fake_redis.exists(f"{settings.REDIS_KEY_PREFIX}cancel_requested:running1") == 1
-        escalate.assert_awaited_once_with("running1")
+        assert await fake_redis.zscore(arq_config.WorkerSettings.queue_name, "b2c3d4e5") is not None
+        assert await fake_redis.exists(f"{settings.REDIS_KEY_PREFIX}cancel_requested:b2c3d4e5") == 1
+        escalate.assert_awaited_once_with("b2c3d4e5")
+

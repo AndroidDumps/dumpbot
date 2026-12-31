@@ -299,3 +299,26 @@ async def test_find_active_job_for_url_matches_queued_and_running_jobs(fake_redi
     assert await pool.find_active_job_for_url("https://example.com/a.zip") == "queued"
     assert await pool.find_active_job_for_url("https://example.com/b.zip") == "running"
     assert await pool.find_active_job_for_url("https://example.com/c.zip") is None
+
+
+async def test_file_output_command_reports_timeout_before_the_process_exists(tmp_path, monkeypatch):
+    """A timeout raised while spawning the process must not crash cleanup."""
+    import asyncio
+
+    from dumpyarabot import process_utils
+
+    async def _timeout(*args, **kwargs):
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _timeout)
+
+    result = await process_utils.run_command_with_file_output(
+        "true",
+        output_file=tmp_path / "out.txt",
+        timeout=1,
+        quiet=True,
+    )
+
+    assert result.timeout_occurred is True
+    assert result.returncode == -1
+    assert result.stderr == "Command timed out"

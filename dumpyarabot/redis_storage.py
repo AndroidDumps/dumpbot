@@ -41,8 +41,12 @@ class RedisStorage:
         """Get all pending reviews from Redis."""
         redis_client = await cls.get_redis_client()
         reviews = {}
-        async for key in redis_client.scan_iter(match=cls._make_key("pending_reviews:*")):
-            data = await redis_client.get(key)
+        keys = [
+            key async for key in redis_client.scan_iter(match=cls._make_key("pending_reviews:*"))
+        ]
+        if not keys:
+            return reviews
+        for data in await redis_client.mget(keys):
             if not data:
                 continue
             review = PendingReview.model_validate_json(data)

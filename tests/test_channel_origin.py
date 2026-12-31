@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from dumpyarabot import repo_manager
+from dumpyarabot.config import settings
 from dumpyarabot.message_formatting import format_channel_notification_message
 from dumpyarabot.repo_manager import (
     RepoManager,
@@ -32,9 +33,8 @@ def test_parse_whitelist_accepts_trailing_slash_scheme_and_comments():
 
 async def test_check_whitelist_matches_entries_with_trailing_slash(tmp_path, monkeypatch):
     """Prod whitelist.txt lines end in "/"; they used to match nothing."""
-    (tmp_path / "dumpbot").mkdir()
-    (tmp_path / "dumpbot" / "whitelist.txt").write_text("d.miui.com/\n")
-    monkeypatch.setattr(repo_manager.Path, "home", lambda: tmp_path)
+    (tmp_path / "whitelist.txt").write_text("d.miui.com/\n")
+    monkeypatch.setattr(settings, "WHITELIST_FILE", str(tmp_path / "whitelist.txt"))
     rm = RepoManager(str(tmp_path))
 
     assert await rm.check_whitelist("https://cdnorg.d.miui.com/OS3/x.zip")
