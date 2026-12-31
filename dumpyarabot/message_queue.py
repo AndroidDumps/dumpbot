@@ -11,12 +11,12 @@ from pydantic import BaseModel, Field, model_validator
 from rich.console import Console
 from telegram import Bot
 from telegram.error import RetryAfter, TelegramError, NetworkError, BadRequest
-from telegram.request import HTTPXRequest
 import telegram
 
 from dumpyarabot import lua_scripts
 from dumpyarabot.config import settings
 from dumpyarabot.schemas import DumpArguments, DumpJob, JobCancelResult, JobProgress, JobStatus
+from dumpyarabot.telegram_http import telegram_request
 
 console = Console()
 
@@ -439,17 +439,9 @@ class MessageQueue:
         if self._bot:
             return self._bot
 
-        # Set the HTTP client timeouts for this bot. The default values are too
-        # short for a slow proxy. This bot sends the status messages and does
-        # the context checks, so it must survive a slow proxy.
         bot_kwargs = {
             "token": settings.TELEGRAM_BOT_TOKEN,
-            "request": HTTPXRequest(
-                connect_timeout=settings.TELEGRAM_HTTPX_CONNECT_TIMEOUT,
-                read_timeout=settings.TELEGRAM_HTTPX_READ_TIMEOUT,
-                write_timeout=settings.TELEGRAM_HTTPX_WRITE_TIMEOUT,
-                pool_timeout=settings.TELEGRAM_HTTPX_POOL_TIMEOUT,
-            ),
+            "request": telegram_request(),
         }
         if settings.TELEGRAM_API_BASE_URL:
             base = settings.TELEGRAM_API_BASE_URL.rstrip("/")

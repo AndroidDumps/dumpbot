@@ -31,6 +31,7 @@ from dumpyarabot.arq_config import (
 )
 from dumpyarabot.config import settings as _settings
 from dumpyarabot.message_queue import message_queue
+from dumpyarabot.telegram_http import telegram_request
 
 console = Console()
 
@@ -82,7 +83,7 @@ class ARQWorkerManager:
             # Set up signal handlers for graceful shutdown
             self._setup_signal_handlers()
 
-            bot_kwargs = {"token": _settings.TELEGRAM_BOT_TOKEN}
+            bot_kwargs = {"token": _settings.TELEGRAM_BOT_TOKEN, "request": telegram_request()}
             if _settings.TELEGRAM_API_BASE_URL:
                 base = _settings.TELEGRAM_API_BASE_URL.rstrip("/")
                 bot_kwargs["base_url"] = f"{base}/bot"
