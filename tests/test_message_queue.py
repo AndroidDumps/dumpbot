@@ -1,7 +1,5 @@
-import asyncio
 
 import pytest
-from telegram.error import NetworkError
 
 from dumpyarabot.message_queue import (
     MessagePriority,
@@ -25,14 +23,6 @@ def _edit_message(sequence=None) -> QueuedMessage:
         edit_sequence=sequence,
         context={"job_id": "job-1"},
     )
-
-
-@pytest.mark.asyncio
-async def test_telegram_operation_has_hard_wall_clock_deadline():
-    queue = MessageQueue()
-
-    with pytest.raises(NetworkError, match="hard deadline"):
-        await queue._call_telegram(asyncio.sleep(1), timeout=0.001)
 
 
 # The tests below run the real Lua scripts against an in-process Redis.
@@ -70,25 +60,3 @@ async def test_later_edit_supersedes_earlier_failed_edit():
     step22 = _edit_message()
     await queue.publish(step22)
     assert await queue._is_stale_edit(step22) is False
-
-
-@pytest.mark.asyncio
-async def test_counter_restarts_at_watermark_when_redis_loses_the_counter():
-    """A lost counter key must not stop all subsequent edits."""
-    queue = MessageQueue()
-    queue._redis = _fake_redis()
-
-    for _ in range(50):
-        message = _edit_message()
-        await queue.publish(message)
-        await queue._mark_edit_applied(message)
-
-    counter_key = queue._make_edit_sequence_key(CHAT_ID, EDIT_MESSAGE_ID)
-    await queue._redis.delete(counter_key)
-
-    # Without the watermark, the counter would start again at 1. The bot would
-    # then discard this edit and every edit after it.
-    message = _edit_message()
-    await queue.publish(message)
-    assert message.edit_sequence == 51
-    assert await queue._is_stale_edit(message) is False

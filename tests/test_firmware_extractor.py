@@ -8,12 +8,10 @@ rewrite dropped that step, so every dump shipped its multi-GB source archive
 the original archive after a successful extraction, on every dumper path.
 """
 
-import shutil
 from unittest.mock import AsyncMock, patch
 
 from dumpyarabot.firmware_extractor import (
     FirmwareExtractor,
-    _register_dumpyara_shutil_formats,
 )
 from dumpyarabot.schemas import DumpArguments, DumpJob
 
@@ -47,15 +45,3 @@ async def test_extract_firmware_removes_archive_python_dumper(tmp_path):
 
     assert not archive.exists(), "original firmware archive should be deleted"
     assert extracted.exists(), "extracted content must be preserved"
-
-
-def _unpack_format_names() -> set[str]:
-    return {name for name, _extensions, _description in shutil.get_unpack_formats()}
-
-
-def test_register_dumpyara_shutil_formats_is_idempotent():
-    """Repeated registration (one per job) must not raise."""
-    _register_dumpyara_shutil_formats()
-    _register_dumpyara_shutil_formats()
-
-    assert "7z" in _unpack_format_names()

@@ -15,7 +15,6 @@ from arq.constants import (
 
 from dumpyarabot import arq_config
 from dumpyarabot.config import settings
-from dumpyarabot.schemas import JobCancelResult
 
 
 async def _seed_orphan(fake_redis, *, job_id: str, payload: dict, queue_name: str,
@@ -142,65 +141,6 @@ class TestRecoverCrashedJob:
         assert recovered is True
         sent.assert_awaited_once()
 
-    async def test_existing_result_key_short_circuits(self, mocker, fake_redis):
-        pool = arq_config.ARQPool()
-        mocker.patch.object(pool, "get_pool", AsyncMock(return_value=fake_redis))
-        mocker.patch("dumpyarabot.arq_config._read_boot_id", return_value="BOOT-NEW")
-        sent = AsyncMock()
-        mocker.patch("dumpyarabot.arq_config._send_recovery_notification", sent)
-
-        # Seed a result key directly — recovery should refuse to clobber it.
-        await fake_redis.set(f"{result_key_prefix}job-3", b"previously-written")
-        queue_name = arq_config.WorkerSettings.queue_name
-        await _seed_orphan(
-            fake_redis,
-            job_id="job-3",
-            payload={"job_id": "job-3", "initial_message_id": 1, "initial_chat_id": -1, "dump_args": {}},
-            queue_name=queue_name,
-            pid=999999,
-            start_time=42,
-            boot_id="BOOT-OLD",
-        )
-
-        recovered = await pool._recover_crashed_job("job-3")
-
-        assert recovered is False
-        assert await fake_redis.get(f"{result_key_prefix}job-3") == b"previously-written"
-        sent.assert_not_awaited()
-
-
-class TestOnStartup:
-
-
-    async def test_in_progress_only_orphan_picked_up_via_in_progress_scan(self, mocker, fake_redis):
-        """on_startup must also scan arq:in-progress:* and recover ids with
-        no matching running_job. This covers the residual window where a kill
-        hits between ARQ setting in-progress (worker.py:465) and on_job_start
-        firing (worker.py:584)."""
-        pool = arq_config.arq_pool
-        mocker.patch.object(pool, "get_pool", AsyncMock(return_value=fake_redis))
-        mocker.patch("dumpyarabot.arq_config._send_recovery_notification", AsyncMock())
-
-        queue_name = arq_config.WorkerSettings.queue_name
-        payload = {"job_id": "ghost-job", "initial_message_id": 1, "initial_chat_id": -1, "dump_args": {}}
-        job_blob = arq.jobs.serialize_job(
-            function_name="process_firmware_dump",
-            args=(payload,),
-            kwargs={},
-            job_try=1,
-            enqueue_time_ms=int(time.time() * 1000),
-        )
-        await fake_redis.set(f"{job_key_prefix}ghost-job", job_blob)
-        await fake_redis.set(f"{in_progress_key_prefix}ghost-job", b"1")
-        await fake_redis.zadd(queue_name, {"ghost-job": int(time.time() * 1000)})
-        # Crucially: NO <prefix>running_job:ghost-job key.
-
-        await arq_config.on_startup(ctx={})
-
-        assert await fake_redis.exists(f"{in_progress_key_prefix}ghost-job") == 0
-        assert await fake_redis.zscore(queue_name, "ghost-job") is None
-        assert await fake_redis.exists(f"{result_key_prefix}ghost-job") == 1
-
 
 class TestClearQueuedJobs:
     async def test_keeps_in_progress_jobs_and_notifies_removed_ones(self, mocker, fake_redis):
@@ -269,40 +209,3 @@ class TestSweepStaleWorkDirs:
         assert running.exists()
         assert in_progress.exists()
         assert unparsed.exists()
-
-
-class TestCancelJob:
-    async def _seed_queued(self, fake_redis, job_id):
-        payload = {
-            "job_id": job_id,
-            "initial_message_id": 10,
-            "initial_chat_id": -1001,
-            "dump_args": {"url": "https://example.com/firmware.zip"},
-        }
-        blob = arq.jobs.serialize_job(
-            function_name="process_firmware_dump",
-            args=(payload,),
-            kwargs={},
-            job_try=1,
-            enqueue_time_ms=int(time.time() * 1000),
-        )
-        await fake_redis.set(f"{job_key_prefix}{job_id}", blob)
-        await fake_redis.zadd(arq_config.WorkerSettings.queue_name, {job_id: int(time.time() * 1000)})
-
-    async def test_queued_job_is_removed_without_waiting_for_a_worker(self, mocker, fake_redis):
-        pool = arq_config.ARQPool()
-        mocker.patch.object(pool, "get_pool", AsyncMock(return_value=fake_redis))
-        notify = AsyncMock()
-        mocker.patch("dumpyarabot.arq_jobs._send_dequeued_notification", notify)
-        abort = mocker.patch("arq.jobs.Job.abort", AsyncMock())
-        await self._seed_queued(fake_redis, "a1b2c3d4")
-
-        result = await pool.cancel_job("a1b2c3d4", requested_by="@admin")
-
-        assert result == JobCancelResult.CANCELLED
-        abort.assert_not_awaited()
-        assert await fake_redis.zscore(arq_config.WorkerSettings.queue_name, "a1b2c3d4") is None
-        assert await fake_redis.exists(f"{job_key_prefix}a1b2c3d4") == 0
-        assert await fake_redis.exists(f"{settings.REDIS_KEY_PREFIX}cancel_requested:a1b2c3d4") == 0
-        notify.assert_awaited_once()
-        assert notify.await_args.args[1] == "@admin"

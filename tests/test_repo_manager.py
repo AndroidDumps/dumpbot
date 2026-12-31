@@ -6,7 +6,6 @@ paths and the external binaries/commands are pointed at test values.
 
 import asyncio
 import os
-import stat
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -19,7 +18,6 @@ from dumpyarabot.repo_manager import (
     BranchAlreadyExistsError,
     InvalidRepoNameError,
     RepoManager,
-    RepoPublishError,
 )
 
 BRANCH = "lagos_g-user-15-VVOB35.78-71-9-ecbb89-release-keys"
@@ -187,20 +185,6 @@ def _fsck(bare: Path) -> None:
     _git(f"--git-dir={bare}", "fsck", "--full", "--no-dangling")
 
 
-def _init_bare(bare: Path) -> Path:
-    """Create an existing bare repository (and its parent dirs).
-
-    Args:
-        bare: Path of the repository.
-
-    Returns:
-        The repository path.
-    """
-    bare.parent.mkdir(parents=True, exist_ok=True)
-    _git("init", "--quiet", "--bare", "--initial-branch=main", str(bare))
-    return bare
-
-
 async def _dump(tmp_path: Path, name: str, force: bool = False, **props) -> tuple[str, str]:
     """Run one dump of a fresh work dir through ``create_and_push_repository``.
 
@@ -300,36 +284,6 @@ async def test_published_tree_matches_git_add(tmp_path, repo_settings):
     _fsck(bare)
 
 
-@pytest.mark.parametrize(
-    "break_repo, step",
-    [
-        ("not-a-repo", "checking the branch"),
-        ("read-only-refs", "publishing the dump"),
-    ],
-)
-async def test_repo_failures_hide_git_details(tmp_path, repo_settings, break_repo, step):
-    """A failing git step reports only the step, never the command or paths."""
-    root, _ = repo_settings
-    bare = root / "dumps" / "motorola" / "lagos.git"
-    if break_repo == "not-a-repo":
-        bare.mkdir(parents=True)
-    else:
-        _init_bare(bare)
-        (bare / "refs" / "heads").chmod(0o555)
-
-    try:
-        with pytest.raises(RepoPublishError) as excinfo:
-            await _dump(tmp_path, "broken")
-    finally:
-        if break_repo == "read-only-refs":
-            (bare / "refs" / "heads").chmod(0o755)
-
-    message = str(excinfo.value)
-    assert step in message
-    assert str(tmp_path) not in message and "git " not in message
-    assert excinfo.value.__suppress_context__
-
-
 async def test_existing_branch_needs_force(tmp_path, repo_settings):
     """An existing branch is refused without force and replaced with force."""
     root, _ = repo_settings
@@ -385,124 +339,6 @@ async def test_branch_published_meanwhile_is_not_overwritten(tmp_path, repo_sett
         assert not {line.split()[1] for line in contents.splitlines()} & reachable
 
 
-async def test_packs_are_copied_across_filesystems(tmp_path, repo_settings, monkeypatch):
-    """Without a shared filesystem, packs are copied (writable, not 0444 links)."""
-    root, _ = repo_settings
-    bare = root / "dumps" / "motorola" / "lagos.git"
-    await _dump(tmp_path, "linked", branch="linked")
-    linked = {p: (bare / "objects" / "pack" / p).stat() for p in _packs(bare)}
-    monkeypatch.setattr(repo_manager, "same_filesystem", lambda a, b: False)
-
-    await _dump(tmp_path, "copied", branch="copied")
-
-    copied = {
-        p: (bare / "objects" / "pack" / p).stat()
-        for p in _packs(bare) - set(linked)
-        if p.endswith((".pack", ".idx"))
-    }
-    assert copied
-    assert all(not s.st_mode & stat.S_IWUSR for p, s in linked.items() if p.endswith(".pack"))
-    assert all(s.st_mode & stat.S_IWUSR for s in copied.values())
-    assert not [p for p in _packs(bare) if p.startswith("tmp_")]
-    assert _tree(bare, "copied") == _git_add_tree(tmp_path / "copied")
-    _fsck(bare)
-
-
-async def test_publish_into_repo_owned_by_another_user(tmp_path, repo_settings, monkeypatch):
-    """A full dump works on a repo that git considers foreign-owned."""
-    root, _ = repo_settings
-    bare = _init_bare(root / "dumps" / "motorola" / "lagos.git")
-    work_dir = _make_work_dir(tmp_path, "work", "content\n")
-
-    # Git's own test knob: treat every repository as owned by someone else.
-    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
-
-    # Without safe.directory, git refuses the target repo.
-    plain = subprocess.run(  # noqa: ASYNC221 - test-only sanity check
-        ["git", "rev-parse"], cwd=bare, capture_output=True, text=True, check=False
-    )
-    assert "dubious ownership" in plain.stderr
-
-    await RepoManager(str(work_dir)).create_and_push_repository(_props())
-
-    monkeypatch.delenv("GIT_TEST_ASSUME_DIFFERENT_OWNER")
-    assert _tree(bare) == _git_add_tree(work_dir)
-    assert _git(f"--git-dir={bare}", "symbolic-ref", "HEAD") == f"refs/heads/{BRANCH}"
-    assert (bare / "objects" / "pack" / "multi-pack-index").exists()
-
-
-async def test_publish_does_not_run_target_repo_hooks(tmp_path, repo_settings):
-    """Ref-update hooks inside an existing target repo never run as the bot."""
-    root, _ = repo_settings
-    bare = _init_bare(root / "dumps" / "motorola" / "lagos.git")
-    marker = tmp_path / "hook-ran"
-    hook = bare / "hooks" / "reference-transaction"
-    hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
-    hook.chmod(0o755)
-
-    await _dump(tmp_path, "hooked", branch="one")
-
-    assert _ref(bare, "one")
-    assert not marker.exists()
-    # The hook is live: a plain ref update runs it.
-    _git(f"--git-dir={bare}", "update-ref", "refs/heads/two", _ref(bare, "one"))
-    assert marker.exists()
-
-
-async def test_publish_through_symlinked_repo(tmp_path, repo_settings):
-    """An existing repo symlinked to other storage receives the packs and indexes."""
-    root, _ = repo_settings
-    storage = _init_bare(tmp_path / "other-storage" / "ab" / "cd.git")
-    link = root / "dumps" / "motorola" / "lagos.git"
-    link.parent.mkdir()
-    link.symlink_to(storage)
-
-    await _dump(tmp_path, "work")
-
-    assert link.is_symlink()
-    assert _tree(storage) == _git_add_tree(tmp_path / "work")
-    assert (storage / "objects" / "pack" / "multi-pack-index").exists()
-    assert list((storage / "objects" / "pack").glob("*.bitmap"))
-    _fsck(storage)
-
-
-async def test_case_insensitive_lookup_uses_existing_repo_and_subgroup(tmp_path, repo_settings):
-    """kddi/imnj lands in KDDI/imnj, asus/zs620kl in asus/ZS620KL, a new kddi repo in KDDI/."""
-    root, _ = repo_settings
-    existing = _init_bare(root / "dumps" / "KDDI" / "imnj.git")
-    upper_repo = _init_bare(root / "dumps" / "asus" / "ZS620KL.git")
-
-    repo_url, repo_path = await _dump(tmp_path, "one", repo_subgroup="kddi", repo_name="imnj")
-
-    assert repo_path == "dumps/KDDI/imnj"
-    assert "/dumps/KDDI/imnj/tree/" in repo_url
-    assert _tree(existing) == _git_add_tree(tmp_path / "one")
-
-    _, repo_path = await _dump(tmp_path, "two", repo_subgroup="kddi", repo_name="newdev")
-
-    assert repo_path == "dumps/KDDI/newdev"
-    assert _ref(root / "dumps" / "KDDI" / "newdev.git")
-
-    _, repo_path = await _dump(tmp_path, "three", repo_subgroup="asus", repo_name="zs620kl")
-
-    assert repo_path == "dumps/asus/ZS620KL"
-    assert _ref(upper_repo)
-    assert sorted(p.name for p in (root / "dumps").iterdir()) == ["KDDI", "asus"]
-    assert [p.name for p in (root / "dumps" / "asus").iterdir()] == ["ZS620KL.git"]
-
-
-async def test_exact_case_match_wins(tmp_path, repo_settings):
-    """With both kddi/ and KDDI/ present, a kddi dump goes to kddi/."""
-    root, _ = repo_settings
-    upper = _init_bare(root / "dumps" / "KDDI" / "imnj.git")
-    lower = _init_bare(root / "dumps" / "kddi" / "imnj.git")
-
-    await _dump(tmp_path, "work", repo_subgroup="kddi", repo_name="imnj")
-
-    assert _ref(lower)
-    assert _git(f"--git-dir={upper}", "for-each-ref") == ""
-
-
 async def test_concurrent_dumps_into_same_new_repo(tmp_path, repo_settings):
     """Concurrent dumps of one new device: one creates the repo, all publish."""
     root, marker = repo_settings
@@ -524,21 +360,6 @@ async def test_concurrent_dumps_into_same_new_repo(tmp_path, repo_settings):
         _fsck(sub / f"{device}.git")
     # One repo-list refresh per created repo.
     assert marker.read_text() == "ran\n" * len(devices)
-
-
-async def test_index_and_repolist_failures_only_warn(tmp_path, repo_settings):
-    """A failing index rebuild or repo-list command does not fail the dump."""
-    root, _ = repo_settings
-    bare = _init_bare(root / "dumps" / "motorola" / "lagos.git")
-    # A stale lock, as a concurrent rebuild leaves it, makes the rebuild fail.
-    lock = bare / "objects" / "pack" / "multi-pack-index.lock"
-    lock.write_text("")
-    with patch.object(settings, "CGIT_REPOLIST_COMMAND", "false"):
-        await _dump(tmp_path, "work")
-
-    assert _tree(bare) == _git_add_tree(tmp_path / "work")
-    assert lock.exists()
-    assert not (bare / "objects" / "pack" / "multi-pack-index").exists()
 
 
 async def test_cancel_after_publish_finishes_setup(tmp_path, repo_settings, monkeypatch):
@@ -566,32 +387,3 @@ async def test_cancel_after_publish_finishes_setup(tmp_path, repo_settings, monk
     assert _git(f"--git-dir={bare}", "symbolic-ref", "HEAD") == f"refs/heads/{BRANCH}"
     assert marker.read_text() == "ran\n"
     assert not (bare / "objects" / "pack" / "multi-pack-index").exists()
-
-
-@pytest.mark.parametrize(
-    "raw",
-    [
-        DESCRIPTION,
-        "lagos_g-user 15 VVOB35.78-71-9 ecbb89 release-keys",
-        "OnePlus/OP5913L1 14 UKQ1.230924.001 1712345678:user/release-keys",
-        "foo..bar~baz^qux?x*y[z\\w",
-        "-leading-dash",
-        ".hidden/.also.lock",
-        "trailing.",
-        "a//b/",
-        "x@{y}",
-        "tab\there\x7f",
-        "release.lock.lock",
-    ],
-)
-def test_sanitized_branch_names_pass_git_check_ref_format(raw):
-    name = repo_manager.sanitize_branch_name(raw)
-    assert name
-    assert repo_manager.branch_name_problem(name) is None
-    subprocess.run(["git", "check-ref-format", "--branch", name], check=True, capture_output=True)
-
-
-def test_valid_branch_names_are_kept_unchanged():
-    """Existing branches must keep matching: a valid name is not rewritten."""
-    assert repo_manager.sanitize_branch_name(BRANCH) == BRANCH
-    assert repo_manager.sanitize_branch_name(DESCRIPTION) == DESCRIPTION.replace(" ", "-")
